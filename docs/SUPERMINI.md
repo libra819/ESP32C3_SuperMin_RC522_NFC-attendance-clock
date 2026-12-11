@@ -87,7 +87,7 @@ SuperMini 版出廠排程四種模式都啟用：**08:00 上班、15:00 下班�
 
 依 [ESPHome 燒錄教學](./ESPHOME_FLASHING.md) 操作，只有兩點不同：
 
-1. **主設定檔改用 `nfc-attendance-clock-supermini.yaml`**（自行編譯，使用 `secrets.yaml`）。複製到 ESPHome 設定資料夾時，可以直接把它改名為 `nfc-attendance-clock.yaml`，或保留原名都可以；`attendance_partitions.csv` 與 `components/attendance_web/` 三個檔案照常複製。若不想建 `secrets.yaml`，可改用 `nfc-attendance-clock-supermini-public.yaml`，預設值和公開 BIN 相同（熱點 `NFC-Clock-Fallback`／`change-me-1234`，管理員 `admin`／`change-me-1334`，首次登入後請修改）。
+1. **主設定檔改用 `nfc-attendance-clock-supermini.yaml`**（自行編譯，使用 `secrets.yaml`）。複製到 ESPHome 設定資料夾時，可以直接把它改名為 `nfc-attendance-clock.yaml`，或保留原名都可以；`attendance_partitions.csv` 與 `components/attendance_web/` 三個檔案照常複製。若不想建 `secrets.yaml`，可改用 `nfc-attendance-clock-supermini-public.yaml`，預設熱點為 `nfc-attendance-clock-Fallback`／`change-me-1234`，管理員 `admin`／`change-me-1334`，首次登入後請修改。
 2. **USB 不需要 CH340 驅動。** SuperMini 用晶片原生 USB，用 Chrome／Edge 開 [ESPHome Web](https://web.esphome.io/) 按 `Connect` 時，選單中會出現 `USB JTAG/serial debug unit`。如果找不到裝置或燒錄失敗：
    * 按住板上的 **BOOT** 鍵，再按一下 **RESET**（或按住 BOOT 再插 USB），放開後重新 `Connect`。
    * 燒錄完成後按一下 **RESET** 讓它正常開機。
@@ -103,7 +103,72 @@ SuperMini 版出廠排程四種模式都啟用：**08:00 上班、15:00 下班�
 
 設定後關掉再重開 PowerShell，重新執行 `esphome run …`。確認編譯成功後，可刪除舊的 `%LOCALAPPDATA%\esphome\Cache\idf` 釋放空間。另一種做法是以系統管理員身分開啟 Windows 長路徑支援（`LongPathsEnabled`）。
 
-裝置名稱維持 `nfc-attendance-clock`，所以管理網址仍是 `http://nfc-attendance-clock.local/attendance/`。之後的韌體更新可照常使用 OTA（`Install → Wirelessly`）。
+預設裝置名稱是 `nfc-attendance-clock`，所以管理網址是 `http://nfc-attendance-clock.local/attendance/`，Wi-Fi 連不上時開啟的備用熱點是 `nfc-attendance-clock-Fallback`。之後的韌體更新可照常使用 OTA（`Install → Wirelessly`）。只有一台打卡鐘時不需要改名；同一個網路要放多台時，請看下一節。
+
+## 同一個網路有多台打卡鐘
+
+每台打卡鐘都必須有**不同的裝置名稱**。名稱相同時，`.local` 網址會連到不固定的那一台，OTA 可能刷到錯的裝置，Home Assistant 也會把它們當成同一台。
+
+裝置名稱決定了以下三件事，改名後會自動跟著變：
+
+| 項目 | 預設（`nfc-attendance-clock`） | 例：第 2 台（`nfc-clock-2`） |
+| --- | --- | --- |
+| 管理網址 | `http://nfc-attendance-clock.local/attendance/` | `http://nfc-clock-2.local/attendance/` |
+| 備用熱點（密碼都是 `change-me-1234`） | `nfc-attendance-clock-Fallback` | `nfc-clock-2-Fallback` |
+| 管理頁「使用說明 → 管理網址」 | 顯示該台自己的網址 | 顯示該台自己的網址 |
+
+另外，ESPHome 的編譯資料也會依名稱分開放在 `.esphome/build/<裝置名稱>/`，不同台之間不會互相覆蓋。
+
+### 名稱規則
+
+* 只用**小寫英文字母、數字和 `-`**，例如 `nfc-clock-2`、`clock-office`、`clock-gate-a`。
+* **最多 23 個字元**。熱點名稱是「裝置名稱＋`-Fallback`」，Wi-Fi 熱點名稱上限 32 字元；名稱太長時，編譯會出現 `SSID can't be longer than 32 bytes` 錯誤。
+* 已經在使用的打卡鐘盡量不要改名。如果要改，第一次更新時舊名稱還在使用，要用 IP 指定裝置（例如 `esphome run nfc-clock-2.yaml --device 192.168.11.54`），或改用 USB 燒錄；改名後 Home Assistant 也要重新加入。
+
+### 做法：每台建一個小設定檔（建議）
+
+在 `nfc-attendance-clock-supermini.yaml` 同一個資料夾，為每台建一個設定檔，例如 `nfc-clock-2.yaml`，內容只有幾行：
+
+```yaml
+substitutions:
+  device_name: nfc-clock-2
+  friendly_name: NFC 打卡鐘 2
+
+packages:
+  base: !include nfc-attendance-clock-supermini.yaml
+```
+
+* `device_name`：裝置名稱，依上面的名稱規則取名。
+* `friendly_name`：Home Assistant 裡顯示的名稱，可以用中文。
+* 其他所有設定都沿用 `nfc-attendance-clock-supermini.yaml`，同一份 `secrets.yaml`（Wi-Fi、管理員密碼）也會共用。之後修改主設定檔，每台重新燒錄就會套用。
+* 檔案請用 UTF-8 編碼存檔（VS Code、記事本預設就是）。
+
+燒錄與之後的 OTA 更新，都改成指定這台自己的設定檔：
+
+```powershell
+esphome run nfc-clock-2.yaml
+```
+
+第一次用 USB 燒錄時選 COM 埠；之後選 `Over The Air (nfc-clock-2.local)`，就會更新到正確的那一台。
+
+### 另一種做法：指令中直接指定名稱
+
+不想多建檔案時，也可以在指令裡覆蓋名稱：
+
+```powershell
+esphome -s device_name nfc-clock-2 run nfc-attendance-clock-supermini.yaml
+```
+
+這種做法**每次燒錄和 OTA 都要帶同樣的 `-s device_name`**，忘記帶就會變回預設名稱，容易刷錯台，所以比較建議用設定檔。`friendly_name` 也可以用 `-s friendly_name "..."` 指定；若 Windows 指令列中文顯示亂碼，改用設定檔的做法。
+
+### 多台部署的建議
+
+* 在路由器幫每台設定 **DHCP 保留 IP**，並在打卡鐘外殼貼上「名稱＋IP」標籤，`.local` 不能用時直接用 IP 連線。
+* 每台的員工、卡片、刷卡紀錄、管理員密碼與排程都是**各自獨立**，不會互相同步：
+  * 員工與卡片要在每一台分別登記。
+  * 刷卡紀錄與 Excel 報表要每台分別下載。
+  * 要把 A 台的員工複製到全新的 B 台，可把 A 台的 JSON 備份匯入 B 台。**匯入會先清空 B 台原有資料**，只適合用在還沒開始使用的新裝置。
+* Home Assistant 會把每台顯示成不同的裝置，實體名稱前面會帶各自的 `friendly_name`。
 
 ## 從原本的 YD-ESP32-C3 搬到 SuperMini
 

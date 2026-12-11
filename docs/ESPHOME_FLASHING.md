@@ -168,5 +168,28 @@ esphome run nfc-attendance-clock.yaml --device COM5
 | OTA 後無法連上 Wi-Fi | 確認新韌體沿用自己的 Wi-Fi 設定，並檢查備用熱點；不要使用他人密碼編譯的 BIN。 |
 | 更新後登入密碼與檔案不同 | 若曾在網頁改過密碼，裝置會沿用已保存的密碼。 |
 | 編譯器升級後出錯 | 先核對檔案是否完整及 YAML 驗證結果，再對照本版使用的 ESPHome 2026.8.1 編譯環境；保留錯誤紀錄以便排查。 |
+| Windows 編譯出現 `bits/os_defines.h: No such file or directory` | Windows 路徑長度限制造成，見 [SuperMini 版說明](./SUPERMINI.md#windows-編譯出現-bitsos_definesh-no-such-file-or-directory)，設定 `ESPHOME_ESP_IDF_PREFIX=C:\eidf` 後重新編譯。 |
+| 使用 ESP32-C3 SuperMini | 改用 `nfc-attendance-clock-supermini.yaml`，接線與燒錄差異見 [SuperMini 版說明](./SUPERMINI.md)。 |
+
+## 9. 同一個網路有多台打卡鐘
+
+每台都要有**不同的裝置名稱**，否則 `.local` 網址、OTA 更新與 Home Assistant 都會互相衝突。在主 YAML 同一個資料夾，為每台建一個小設定檔，例如 `nfc-clock-2.yaml`：
+
+```yaml
+substitutions:
+  device_name: nfc-clock-2
+  friendly_name: NFC 打卡鐘 2
+
+packages:
+  base: !include nfc-attendance-clock.yaml
+```
+
+之後燒錄與 OTA 更新都執行 `esphome run nfc-clock-2.yaml`（Device Builder 中則是使用這個檔案的裝置卡片）。這台的管理網址會變成 `http://nfc-clock-2.local/attendance/`，管理頁「使用說明」中的網址也會跟著顯示。
+
+* 名稱只用小寫英文、數字和 `-`。
+* 原版 `nfc-attendance-clock.yaml` 的備用熱點固定為 `NFC-Clock-Fallback`，多台時熱點名稱相同。SuperMini 版的熱點會跟著名稱變成 `<裝置名稱>-Fallback`，名稱最多 23 個字元。
+* 每台的員工、卡片與刷卡紀錄各自獨立，不會同步。
+
+SuperMini 版的完整說明（名稱規則、指令列做法、多台部署建議）見 [SuperMini 版說明：同一個網路有多台打卡鐘](./SUPERMINI.md#同一個網路有多台打卡鐘)。
 
 [返回專案首頁](../README.md) · [v1.3.34 完整使用及接線說明](../firmware/v1.3.34/README.md)

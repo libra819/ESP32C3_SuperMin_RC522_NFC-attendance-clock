@@ -1,5 +1,5 @@
 # Public USB Factory build for v1.3.34, ESP32-C3 SuperMini wiring. No private secrets.yaml is needed.
-# AP: NFC-Clock-Fallback / change-me-1234
+# AP: <device_name>-Fallback (default nfc-attendance-clock-Fallback) / change-me-1234
 # Initial admin login: admin / change-me-1334; change it after setup.
 substitutions:
   device_name: nfc-attendance-clock
@@ -50,7 +50,9 @@ wifi:
   id: wifi_component
   # No router credentials are embedded. Configure Wi-Fi through the captive portal.
   reboot_timeout: 0s
-  ap: {ssid: "NFC-Clock-Fallback", password: "change-me-1234"}
+  # Fallback hotspot follows device_name so several clocks on one site stay distinct.
+  # SSID max 32 chars, so keep device_name to 23 characters or fewer.
+  ap: {ssid: "${device_name}-Fallback", password: "change-me-1234"}
   on_connect:
     then:
       - script.stop: no_wifi_blink

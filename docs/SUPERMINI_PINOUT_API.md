@@ -150,10 +150,11 @@ attendance_web:
 
 | 方式 | 位址 | 帳號／驗證 | 用途 |
 | --- | --- | --- | --- |
-| 管理網頁 | `http://nfc-attendance-clock.local/attendance/` 或 `http://裝置IP/attendance/` | `admin`＋管理員密碼 | 日常管理、員工、報表 |
+| 管理網頁 | `http://<裝置名稱>.local/attendance/`（預設 `nfc-attendance-clock`）或 `http://裝置IP/attendance/` | `admin`＋管理員密碼 | 日常管理、員工、報表 |
 | 打卡 HTTP API | `http://裝置IP/attendance/api/...` | HTTP Basic：`admin`＋管理員密碼 | 程式或腳本存取資料 |
 | ESPHome 原生 API | `裝置IP:6053` | 目前未設加密金鑰 | Home Assistant 整合 |
 | OTA 更新 | `esphome run` 選 Over The Air | — | 無線更新韌體 |
+| 備用熱點 | `<裝置名稱>-Fallback`（預設 `nfc-attendance-clock-Fallback`），密碼 `change-me-1234`，配網頁 `http://192.168.4.1/` | — | Wi-Fi 連不上時重新配網 |
 | USB 日誌 | `esphome logs` 選 COM 埠 | — | 除錯、看開機訊息 |
 
 * 管理員密碼初始值為 `secrets.yaml` 的 `attendance_web_password`（公開版為 `change-me-1334`）。在管理頁修改後，網頁登入、HTTP API 與敏感操作會一起改用新密碼。
@@ -223,7 +224,7 @@ api:
 
 | 路徑 | 說明 |
 | --- | --- |
-| `/attendance/api/status` | 裝置狀態：`current_time`、`time_valid`、`time_source`、`mode`、`network_connected`、`wifi_ssid`、`ip_address`、`hardware_rtc_connected`、`enrolling`、`result`、自動排程設定、容量與 `free_heap` |
+| `/attendance/api/status` | 裝置狀態：`current_time`、`time_valid`、`time_source`、`mode`、`network_connected`、`wifi_ssid`、`ip_address`、`hostname`（裝置名稱）、`hardware_rtc_connected`、`enrolling`、`result`、自動排程設定、容量與 `free_heap` |
 | `/attendance/api/employees` | 員工列表：`slot`、`id`（工號）、`name`、`uid`（卡號）、`active` |
 | `/attendance/api/logs` | 最近 100 筆刷卡紀錄（兩個日曆月內）：`time`、`slot`、`id`、`name`、`action` |
 | `/attendance/api/notes` | 每日請假／備註；可加 `paged=1&offset=0&limit=50` 分頁 |
