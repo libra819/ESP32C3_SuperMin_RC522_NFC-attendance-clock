@@ -294,11 +294,11 @@ bool AttendanceWeb::save_admin_password_(const std::string &password) {
 void AttendanceWeb::load_mode_schedule_() {
   mode_schedule_pref_ = global_preferences->make_preference<ModeScheduleStore>(0xA771E033, true);
   mode_schedule_enabled_ = true;
-  mode_schedule_action_mask_ = (1U << ACTION_CLOCK_IN) | (1U << ACTION_CLOCK_OUT);
-  clock_in_minute_ = DEFAULT_CLOCK_IN_MINUTE;
-  clock_out_minute_ = DEFAULT_CLOCK_OUT_MINUTE;
-  overtime_in_minute_ = DEFAULT_OVERTIME_IN_MINUTE;
-  overtime_out_minute_ = DEFAULT_OVERTIME_OUT_MINUTE;
+  mode_schedule_action_mask_ = default_schedule_action_mask_;
+  clock_in_minute_ = default_clock_in_minute_;
+  clock_out_minute_ = default_clock_out_minute_;
+  overtime_in_minute_ = default_overtime_in_minute_;
+  overtime_out_minute_ = default_overtime_out_minute_;
 
   ModeScheduleStore store{};
   if (mode_schedule_pref_.load(&store) && store.magic == MODE_SCHEDULE_MAGIC &&
@@ -325,8 +325,13 @@ void AttendanceWeb::load_mode_schedule_() {
       legacy.clock_in_minute != legacy.clock_out_minute &&
       legacy.crc == fnv1a(&legacy, offsetof(LegacyModeScheduleStore, crc))) {
     mode_schedule_enabled_ = legacy.enabled != 0;
+    // A v1.3.32 schedule only knew clock-in/out; keep overtime disabled with the
+    // built-in suggested times regardless of any YAML default_schedule.
+    mode_schedule_action_mask_ = (1U << ACTION_CLOCK_IN) | (1U << ACTION_CLOCK_OUT);
     clock_in_minute_ = legacy.clock_in_minute;
     clock_out_minute_ = legacy.clock_out_minute;
+    overtime_in_minute_ = DEFAULT_OVERTIME_IN_MINUTE;
+    overtime_out_minute_ = DEFAULT_OVERTIME_OUT_MINUTE;
     if (save_mode_schedule_())
       ESP_LOGI(TAG, "Migrated the v1.3.32 mode schedule; overtime schedules remain disabled");
     else
@@ -334,7 +339,11 @@ void AttendanceWeb::load_mode_schedule_() {
     return;
   }
 
-  ESP_LOGI(TAG, "Using the default schedule; overtime schedules are disabled");
+  ESP_LOGI(TAG, "Using the default schedule (enabled mask 0x%X): in %02u:%02u, out %02u:%02u, "
+                "overtime in %02u:%02u, overtime out %02u:%02u",
+           static_cast<unsigned>(mode_schedule_action_mask_), clock_in_minute_ / 60U, clock_in_minute_ % 60U, clock_out_minute_ / 60U,
+           clock_out_minute_ % 60U, overtime_in_minute_ / 60U, overtime_in_minute_ % 60U,
+           overtime_out_minute_ / 60U, overtime_out_minute_ % 60U);
 }
 
 bool AttendanceWeb::save_mode_schedule_() {

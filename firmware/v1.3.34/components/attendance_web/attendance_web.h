@@ -124,6 +124,14 @@ class AttendanceWeb : public Component, public AsyncWebHandler {
     configured_admin_password_ = password;
     admin_password_ = password;
   }
+  void set_default_mode_schedule(uint8_t action_mask, uint16_t clock_in_minute, uint16_t clock_out_minute,
+                                 uint16_t overtime_in_minute, uint16_t overtime_out_minute) {
+    default_schedule_action_mask_ = action_mask;
+    default_clock_in_minute_ = clock_in_minute;
+    default_clock_out_minute_ = clock_out_minute;
+    default_overtime_in_minute_ = overtime_in_minute;
+    default_overtime_out_minute_ = overtime_out_minute;
+  }
   void select_action(bool clock_in);
   void select_overtime_action(bool clock_in);
   void refresh_status_light();
@@ -235,6 +243,12 @@ class AttendanceWeb : public Component, public AsyncWebHandler {
   uint16_t clock_out_minute_{DEFAULT_CLOCK_OUT_MINUTE};
   uint16_t overtime_in_minute_{DEFAULT_OVERTIME_IN_MINUTE};
   uint16_t overtime_out_minute_{DEFAULT_OVERTIME_OUT_MINUTE};
+  // Schedule used when Flash holds no saved schedule; YAML default_schedule can override it.
+  uint8_t default_schedule_action_mask_{(1U << ACTION_CLOCK_IN) | (1U << ACTION_CLOCK_OUT)};
+  uint16_t default_clock_in_minute_{DEFAULT_CLOCK_IN_MINUTE};
+  uint16_t default_clock_out_minute_{DEFAULT_CLOCK_OUT_MINUTE};
+  uint16_t default_overtime_in_minute_{DEFAULT_OVERTIME_IN_MINUTE};
+  uint16_t default_overtime_out_minute_{DEFAULT_OVERTIME_OUT_MINUTE};
   uint32_t last_retention_cleanup_date_{0};
   uint32_t last_rainbow_millis_{0};
   uint8_t rainbow_index_{0};

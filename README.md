@@ -8,6 +8,7 @@
 - [下載 v1.3.34 原始碼 ZIP](./releases/v1.3.34/nfc-attendance-clock-esphome-v1.3.34.zip?raw=true)
 - [瀏覽 v1.3.34 完整原始檔](./firmware/v1.3.34/)
 - [ESPHome 燒錄教學：檔案放哪裡、首次 USB、後續 OTA](./docs/ESPHOME_FLASHING.md)
+- [改用 ESP32-C3 SuperMini＋擴充板：接線表與燒錄差異](./docs/SUPERMINI.md)（SuperMini 請勿使用下方 Factory BIN）
 - [v1.3.34 功能摘要](./CHANGELOG.md) · [v1.3.34 OTA 安裝說明](./firmware/v1.3.34/OTA更新說明.md) · [v1.3.34 驗證紀錄](./firmware/v1.3.34/驗證說明.md)
 
 v1.3.34 提供可直接 USB 燒錄的 **公開 Factory BIN**，以及可自行編譯的完整原始碼。
@@ -95,6 +96,8 @@ ESP32C3跟蜂鳴器、RC522、DS3231模塊、按鈕的連接方式如下圖
 
 設備狀態直接透過燈號與蜂鳴器提示，詳細資料則在手機或電腦的管理網頁查看。
 
+
+使用 ESP32-C3 SuperMini＋擴充板的話，DS3231 改接 GPIO8／9，其餘接線不變；不接 WS2812 狀態燈，改由蜂鳴器長音確認打卡模式，詳見 [SuperMini 版說明](./docs/SUPERMINI.md)。
 
 依照上圖把硬體接好線後尋找合適的外殼裝入，再依照 [ESPHome 燒錄教學](./docs/ESPHOME_FLASHING.md) 編譯並安裝 v1.3.34。四按鍵版接線請以[原始碼接線說明](./firmware/v1.3.34/README.md#接線)及 YAML 為準：RC522 的 RST 接 3.3V，GPIO10 留給加班下班按鍵。
 

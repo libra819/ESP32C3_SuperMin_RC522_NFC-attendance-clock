@@ -1,0 +1,120 @@
+# ESP32-C3 SuperMini＋擴充板 版本（v1.3.34，不接 WS2812）
+
+v1.3.34 的打卡、員工、Excel、備份等功能完全相同，只是把主控板從原本的 YD-ESP32-C3（CH340、板載 WS2812）換成 **ESP32-C3 SuperMini＋插座式擴充板**。擴充板每個 GPIO 都有「訊號／電源／GND」三排針，杜邦線可以直接插，不用焊接分線。
+
+這個版本**不接 WS2812 狀態燈**，改用**蜂鳴器聲音確認打卡模式**。
+
+快速查表：[目前腳位接法與 API 連線方式](./SUPERMINI_PINOUT_API.md)（擴充板接線、Home Assistant 原生 API、打卡 HTTP API）。
+
+> ⚠️ **不要把 `nfc-attendance-clock-firmware.factory_1334.bin` 燒進 SuperMini。** 那個 BIN 是給原本 YD-ESP32-C3 用的：它會把 GPIO18／19 當作 DS3231 的 I²C，但在 SuperMini 上這兩隻腳是 USB 本身，開機後 USB 會直接斷線，看起來像板子壞掉。SuperMini 請用本頁的 `nfc-attendance-clock-supermini.yaml` 自行編譯。
+
+## 和原版的差異
+
+| 差異 | 原 YD-ESP32-C3 | SuperMini 版 |
+| --- | --- | --- |
+| USB 燒錄 | CH340 走 UART0 | 晶片原生 USB（GPIO18／19），沒有 CH340 |
+| 有引出的 GPIO | 含 GPIO18／19 | 只有 0～10、20、21 |
+| DS3231 | GPIO18／19 | **GPIO8／9** |
+| 模式提示 | 板載 WS2812 顏色 | **蜂鳴器長音** |
+
+RC522、蜂鳴器與四顆按鍵的腳位都**沒有變**。
+
+## 蜂鳴器提示
+
+切換打卡模式時，蜂鳴器會響**長音**（每聲 0.3 秒），聲數對應按鍵順序：
+
+| 模式 | 按鍵 | 提示音 |
+| --- | --- | --- |
+| 上班 | GPIO0（綠） | 長音 1 聲 |
+| 下班 | GPIO1（紅） | 長音 2 聲 |
+| 加班上班 | GPIO2（黃） | 長音 3 聲 |
+| 加班下班 | GPIO10（藍） | 長音 4 聲 |
+
+* 按下目前已經是的模式按鍵，也會再響一次，可用來「問」打卡鐘現在是什麼模式。
+* 從管理網頁、Home Assistant 遠端切換，或每天自動排程切換時，也會響對應的提示音，讓現場的人知道模式變了。
+* 開機時不會響模式提示音。
+
+刷卡提示和原版相同，聲音長度不同，不會混淆：
+
+* **短音 1 聲**：刷卡成功，或新卡登記完成。
+* **短音 3 聲**（很快的嗶嗶嗶）：失敗，例如卡片未登記、已屬其他員工、時間尚未準備完成或保存失敗。
+
+### 沒有燈號後的使用方式
+
+* **目前模式**：沒有燈可以看。不確定時按一下該模式的按鍵聽提示音，或在管理網頁「總覽」查看。建議在四顆按鍵旁貼上「上班／下班／加班上班／加班下班」標籤。
+* **登記新卡**：管理網頁按「登記卡片」後，直接把卡片靠近感應區，聽到短音 1 聲即完成（原版的七彩燈不會出現）。
+* **Wi-Fi 狀態**：原版的「橘燈閃爍」沒有了，請在管理網頁或 Home Assistant 的 `打卡鐘網路 ONLINE` 查看。只要 DS3231 時間正常，斷網時仍可照常刷卡。
+
+## 預設自動切換排程
+
+SuperMini 版出廠排程四種模式都啟用：**08:00 上班、15:00 下班、18:00 加班上班、02:00 加班下班**（跨午夜）。排程切換時一樣會響對應的長音。在網頁「系統設定 → 自動模式切換」儲存過之後，以網頁設定為準；USB 燒錄 Factory 韌體會清除已儲存的排程，恢復成出廠排程。修改出廠排程的方法與 API 見[腳位與 API 說明](./SUPERMINI_PINOUT_API.md#四預設自動切換排程)。
+
+## 接線表
+
+| 元件 | 元件腳位 | SuperMini 腳位 | 和原版比較 |
+| --- | --- | --- | --- |
+| RC522 | SCK | GPIO4 | 相同 |
+| RC522 | MISO | GPIO5 | 相同 |
+| RC522 | MOSI | GPIO6 | 相同 |
+| RC522 | SDA（SS） | GPIO7 | 相同 |
+| RC522 | RST | 3.3V | 相同（不接 GPIO） |
+| RC522 | 3.3V／GND | 3V3／GND | 相同 |
+| DS3231 | SDA | **GPIO8** | 原為 GPIO18 |
+| DS3231 | SCL | **GPIO9** | 原為 GPIO19 |
+| DS3231 | VCC／GND | 3V3／GND | 相同，只能用 3.3V |
+| 有源蜂鳴器 | SIG | GPIO3 | 相同 |
+| 有源蜂鳴器 | VCC／GND | 3V3／GND | 相同 |
+| 上班按鍵（綠） | 一端 | GPIO0，另一端 GND | 相同 |
+| 下班按鍵（紅） | 一端 | GPIO1，另一端 GND | 相同 |
+| 加班上班按鍵（黃） | 一端 | GPIO2，另一端 GND | 相同 |
+| 加班下班按鍵（藍） | 一端 | GPIO10，另一端 GND | 相同 |
+
+**GPIO20、GPIO21** 未使用，可留作日後擴充（例如之後要加回 WS2812，建議用 GPIO20）。
+
+### 腳位選擇的原因
+
+* **GPIO8／9 給 DS3231**：這兩隻是 ESP32-C3 的啟動取樣腳，開機時必須是高電位。DS3231 模組上的 I²C 上拉電阻剛好讓它們保持高電位，是最安全的用法。GPIO8 同時連著板上的藍色 LED，開機讀取 DS3231 或校時寫入時藍燈可能閃一下，屬正常現象。GPIO9 也連著板上的 BOOT 按鍵，平常不要去按它。
+* **GPIO2 的按鍵**：和原版相同，GPIO2 也是啟動取樣腳，**通電或重新啟動的瞬間不要按住加班上班按鍵**。
+
+## 擴充板注意事項
+
+1. **先量電源排針電壓。** 擴充板中間那排紅色（V）排針，不同賣家可能是 3.3V 或 5V，有些還有跳線可切換。接 DS3231、RC522、蜂鳴器之前，先用電錶量紅色排針對 GND 的電壓；**是 3.3V 才能直接接**。如果是 5V，這些模組的 VCC 改接擴充板上標示 `3V3` 的排針。
+2. DS3231 一定要用 3.3V，避免 I²C 上拉到 5V 傷到 ESP32-C3；也不要讓藍色 DS3231 板上的充電電路對不可充電的 CR2032 充電。
+3. 擴充板的白色 BAT 插座可以接鋰電池。若有接電池，停電時打卡鐘可繼續運作；請依擴充板賣家說明確認電池規格與充電方式。
+4. SuperMini 插上擴充板時注意方向：USB-C 口朝外，腳位標號要和擴充板上的數字對齊。
+
+## 編譯與燒錄
+
+依 [ESPHome 燒錄教學](./ESPHOME_FLASHING.md) 操作，只有兩點不同：
+
+1. **主設定檔改用 `nfc-attendance-clock-supermini.yaml`**（自行編譯，使用 `secrets.yaml`）。複製到 ESPHome 設定資料夾時，可以直接把它改名為 `nfc-attendance-clock.yaml`，或保留原名都可以；`attendance_partitions.csv` 與 `components/attendance_web/` 三個檔案照常複製。若不想建 `secrets.yaml`，可改用 `nfc-attendance-clock-supermini-public.yaml`，預設值和公開 BIN 相同（熱點 `NFC-Clock-Fallback`／`change-me-1234`，管理員 `admin`／`change-me-1334`，首次登入後請修改）。
+2. **USB 不需要 CH340 驅動。** SuperMini 用晶片原生 USB，用 Chrome／Edge 開 [ESPHome Web](https://web.esphome.io/) 按 `Connect` 時，選單中會出現 `USB JTAG/serial debug unit`。如果找不到裝置或燒錄失敗：
+   * 按住板上的 **BOOT** 鍵，再按一下 **RESET**（或按住 BOOT 再插 USB），放開後重新 `Connect`。
+   * 燒錄完成後按一下 **RESET** 讓它正常開機。
+   * 換一條確定有資料線功能的 USB-C 線。
+
+### Windows 編譯出現 `bits/os_defines.h: No such file or directory`
+
+這不是程式錯誤，而是 Windows 路徑長度限制（260 字元）。ESPHome 預設把 ESP-IDF 工具鏈放在 `%LOCALAPPDATA%\esphome\Cache\idf`，路徑太深，GCC 找標頭檔時超過上限。把工具鏈改放到短路徑即可（第一次會重新下載工具鏈）：
+
+```powershell
+[Environment]::SetEnvironmentVariable('ESPHOME_ESP_IDF_PREFIX', 'C:\eidf', 'User')
+```
+
+設定後關掉再重開 PowerShell，重新執行 `esphome run …`。確認編譯成功後，可刪除舊的 `%LOCALAPPDATA%\esphome\Cache\idf` 釋放空間。另一種做法是以系統管理員身分開啟 Windows 長路徑支援（`LongPathsEnabled`）。
+
+裝置名稱維持 `nfc-attendance-clock`，所以管理網址仍是 `http://nfc-attendance-clock.local/attendance/`。之後的韌體更新可照常使用 OTA（`Install → Wirelessly`）。
+
+## 從原本的 YD-ESP32-C3 搬到 SuperMini
+
+1. 在舊打卡鐘管理頁「系統設定 → 資料備份與還原」下載完整 JSON 備份。
+2. SuperMini 依上表接線，用 USB 燒錄 SuperMini 版 Factory 韌體。
+3. 配網後登入管理頁，匯入剛才的 JSON 備份，員工、卡號、備註與刷卡紀錄就會回來。管理員密碼不在備份內，需要重新設定。
+
+## 開機後確認
+
+* 依序按四顆按鍵，應分別聽到長音 1、2、3、4 聲。
+* ESPHome 日誌（USB 或無線）的 I²C 掃描應看到 `0x68`（DS3231）與 `0x57`（AT24C32）。
+* 刷已登記的卡，蜂鳴器短音 1 聲；刷未登記的卡，短音 3 聲。
+
+管理頁「使用說明」的燈號說明是原版硬體的內容；SuperMini 版沒有狀態燈，請以本頁的蜂鳴器提示為準。

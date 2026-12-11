@@ -103,3 +103,7 @@ RC522：SCK GPIO4、MISO GPIO5、MOSI GPIO6、SS/SDA GPIO7、3.3V、GND；`RST` 
 DS3231：VCC→3.3V、GND→GND、SDA→GPIO18、SCL→GPIO19；SQW 與 32K 不接。模組只能使用 3.3V 供電，避免 I²C 上拉到 5V，也不要讓藍板上的充電電路以 5V 對不可充電的 CR2032 充電。正常 I²C 掃描會看到 DS3231 的 `0x68` 與板載 AT24C32 的 `0x57`。
 
 本板使用 CH340 進行 USB 燒錄，因此 YAML 將 Logger 改到 UART0，釋放 ESP32-C3 的 GPIO18／19 作為 I²C。刷入本版後，GPIO18／19 不再提供原生 USB Serial/JTAG 功能，但板載 CH340 的 USB 燒錄與序列日誌仍可使用。
+
+### ESP32-C3 SuperMini＋擴充板
+
+改用 `nfc-attendance-clock-supermini.yaml`（或免 secrets 的 `nfc-attendance-clock-supermini-public.yaml`）。SuperMini 沒有引出 GPIO18／19，也沒有板載 WS2812，因此 DS3231 改為 SDA→GPIO8、SCL→GPIO9，Logger 改走原生 USB；不接 WS2812，切換模式時改以蜂鳴器長音確認（上班 1 聲、下班 2 聲、加班上班 3 聲、加班下班 4 聲）；RC522、蜂鳴器與四顆按鍵腳位不變。完整接線與燒錄注意事項見 [SuperMini 版說明](../../docs/SUPERMINI.md)。
