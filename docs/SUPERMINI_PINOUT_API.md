@@ -1,7 +1,7 @@
 # SuperMini 打卡鐘：目前腳位接法與 API 連線方式
 
 適用：`firmware/v1.3.34/nfc-attendance-clock-supermini.yaml`（及 `-public.yaml`）
-硬體：ESP32-C3 SuperMini＋插座式擴充板、RC522、DS3231、有源蜂鳴器、四顆按鍵，**目前不接 WS2812 狀態燈**（模式改由蜂鳴器長音確認）。
+硬體：ESP32-C3 SuperMini＋插座式擴充板、RC522、DS3231、有源蜂鳴器、四顆按鍵、圓形 WS2812B 狀態燈（直徑 12.5 mm，接 GPIO20）。切換模式時燈色改變，蜂鳴器也會響長音確認。
 
 完整背景說明與燒錄步驟見 [SuperMini 版說明](./SUPERMINI.md)。
 
@@ -22,7 +22,7 @@
 | GPIO8 | DS3231 SDA | S（黃）；這組的 V、G 給 DS3231 供電 |
 | GPIO9 | DS3231 SCL | S（黃） |
 | GPIO10 | 加班下班按鍵（藍） | S（黃）＋ G（黑） |
-| GPIO20 | 未使用（日後加 WS2812 建議接這裡） | — |
+| GPIO20 | 圓形 WS2812B 的 DI | S（黃）；VCC 接 5V、GND 接 G |
 | GPIO21 | 未使用（開機會送出訊息，不建議接燈） | — |
 | 3V3 | RC522 的 3.3V 與 RST | 藍色 `3V3` 針 |
 
@@ -43,7 +43,7 @@
 | 加班上班（黃） | GPIO2 | 長音 3 聲 |
 | 加班下班（藍） | GPIO10 | 長音 4 聲 |
 
-### 有源蜂鳴器（3.3V、高電平觸發模組）
+### 有源蜂鳴器（3.3V、低電平觸發模組）
 
 | 蜂鳴器 | 擴充板 |
 | --- | --- |
@@ -51,7 +51,24 @@
 | VCC | GPIO3 的 V（紅），須為 3.3V |
 | GND | GPIO3 的 G（黑） |
 
-必須是**有源**蜂鳴器。若買到「低電平觸發」模組（開機後就一直響），在 YAML 的 `output` 把 GPIO3 設為 `inverted: true` 即可。
+必須是**有源**蜂鳴器。無源蜂鳴器需要 PWM 訊號才能發聲，接在這裡只會有很小的聲音或完全不響。
+
+SuperMini 版 YAML 預設搭配**低電平觸發**模組：GPIO3 為低電位時才響，因此 YAML 已把 GPIO3 設為 `inverted: true`。
+
+| 症狀 | 原因與處理 |
+| --- | --- |
+| 待機時一直「嗶——」，刷卡成功時反而停一下 | 模組是低電平觸發，但 YAML 沒有反向。確認 `output` 的 GPIO3 有 `inverted: true` |
+| 待機安靜，但刷卡、切換模式都不響 | 模組是**高電平觸發**，把 `inverted: true` 改成 `inverted: false` 後重新燒錄 |
+| 通電或按 RESET 的瞬間短響一下 | 正常。韌體開始執行前 GPIO3 還沒設定，低電平觸發模組可能短暫發聲 |
+
+```yaml
+output:
+  - platform: gpio
+    pin:
+      number: GPIO3
+      inverted: true   # 低電平觸發；高電平觸發模組改成 false
+    id: buzzer_output
+```
 
 ### RC522 讀卡器
 
@@ -79,6 +96,35 @@ RST 與 3.3V 都接 3.3V：一條接藍色 `3V3` 針，另一條接一根量過�
 | SQW、32K | 不接 |
 
 開機後 ESPHome 日誌的 I²C 掃描應看到 `0x68`（DS3231）與 `0x57`（AT24C32）。
+
+### 圓形 WS2812B 狀態燈（直徑 12.5 mm）
+
+| WS2812B | 擴充板 |
+| --- | --- |
+| DI | GPIO20 的 S（黃） |
+| VCC | **5V** 針（擴充板或 SuperMini 的 `5V`） |
+| GND | GPIO20 的 G（黑） |
+| DO | 不接（只有串接第二顆燈時才用） |
+
+* 板子兩側各有一組三角形符號，**箭頭指向燈的那一側是 DI**。接到 DO 燈不會亮。
+* VCC 接 5V 亮度較高、顏色也準。GPIO20 的 3.3V 訊號大多數 WS2812B 都能接受；若出現亂閃或顏色錯，把 VCC 改接 `3V3` 再試。
+* 線材建議直接焊在燈板的四個焊盤上，再接杜邦線到擴充板。
+
+| 燈號 | 意思 |
+| --- | --- |
+| 綠／紅／暖黃／藍 恆亮 | 上班／下班／加班上班／加班下班 |
+| 七彩循環 | 等待登記新卡 |
+| 橘燈每 0.5 秒閃一次 | Wi-Fi 尚未連線或已斷線 |
+
+```yaml
+light:
+  - platform: esp32_rmt_led_strip
+    id: status_rgb
+    pin: GPIO20
+    num_leds: 1
+    rgb_order: GRB
+    chipset: WS2812
+```
 
 ## 三、開機注意事項
 
