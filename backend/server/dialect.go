@@ -127,11 +127,11 @@ func openDB(ctx context.Context, d *dialect, dsn string) (*sql.DB, error) {
 func checkSchema(ctx context.Context, db *sql.DB, d *dialect) error {
 	for _, q := range []string{
 		`SELECT {employee_no}, {employee_name}, {card_number}, {is_active}, {updated_by}, {updated_at} FROM {employees} WHERE 1 = 0`,
-		`SELECT {record_id}, {employee_no}, {employee_name}, {card_number}, {punch_time}, {created_at}, {updated_at} FROM {attendance_records} WHERE 1 = 0`,
+		`SELECT {record_id}, {employee_no}, {employee_name}, {card_number}, {status}, {punch_time}, {created_at}, {updated_at} FROM {attendance_records} WHERE 1 = 0`,
 	} {
 		rows, err := db.QueryContext(ctx, d.sql(q))
 		if err != nil {
-			return fmt.Errorf("資料庫連線或資料表檢查失敗：%w", err)
+			return fmt.Errorf("資料庫連線或資料表檢查失敗（若缺少 status 欄位，請先執行 backend/SQL 內的 add_attendance_status.sql）：%w", err)
 		}
 		if err := rows.Close(); err != nil {
 			return err

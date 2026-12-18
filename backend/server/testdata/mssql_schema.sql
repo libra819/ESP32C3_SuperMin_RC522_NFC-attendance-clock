@@ -21,6 +21,7 @@ CREATE TABLE [AttendanceRecords] (
 	[EmployeeNo] NVARCHAR(20) COLLATE Chinese_Taiwan_Stroke_CI_AS NOT NULL,
 	[EmployeeName] NVARCHAR(50) COLLATE Chinese_Taiwan_Stroke_CI_AS NOT NULL,
 	[CardNumber] NVARCHAR(20) COLLATE Chinese_Taiwan_Stroke_CI_AS NULL,
+	[Status] NVARCHAR(20) COLLATE Chinese_Taiwan_Stroke_CI_AS NULL CONSTRAINT [CK_AttendanceRecords_Status] CHECK ([Status] IN (N'in', N'out', N'overtime_in', N'overtime_out')),
 	[PunchTime] DATETIME2(7) NOT NULL,
 	[CreatedAt] DATETIME2(7) NOT NULL DEFAULT (getdate()),
 	[UpdatedAt] DATETIME2(7) NULL,

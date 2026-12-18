@@ -24,12 +24,14 @@ CREATE TABLE IF NOT EXISTS "AttendanceRecords" (
 	"EmployeeNo" NVARCHAR(20) COLLATE Chinese_Taiwan_Stroke_CI_AS,
 	"EmployeeName" NVARCHAR(50) COLLATE Chinese_Taiwan_Stroke_CI_AS,
 	"CardNumber" NVARCHAR(20) DEFAULT NULL COLLATE Chinese_Taiwan_Stroke_CI_AS,
+	"Status" NVARCHAR(20) DEFAULT NULL COLLATE Chinese_Taiwan_Stroke_CI_AS, -- in:上班, out:下班, overtime_in:加班上班, overtime_out:加班下班；NULL:舊資料未記錄
 	"PunchTime" DATETIME2(7),
 	"CreatedAt" DATETIME2(7) DEFAULT N'getdate()',
 	"UpdatedAt" DATETIME2(7) DEFAULT NULL,
 	PRIMARY KEY ("RecordId"),
 	INDEX "IX_AttendanceRecords_EmployeeNo_PunchTime" ("EmployeeNo", "PunchTime"),
-	INDEX "IX_AttendanceRecords_CardNumber" ("CardNumber")
+	INDEX "IX_AttendanceRecords_CardNumber" ("CardNumber"),
+	CONSTRAINT "CK_AttendanceRecords_Status" CHECK ("Status" IN (N'in', N'out', N'overtime_in', N'overtime_out'))
 );
 
 -- 取消選取資料匯出。

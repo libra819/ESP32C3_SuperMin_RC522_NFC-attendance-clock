@@ -4,6 +4,7 @@
 
 資料表結構見 [`../SQL`](../SQL)。程式不會建立或修改資料表，啟動時會檢查所需欄位是否存在。
 
+- 既有資料庫必須先執行一次 `add_attendance_status.sql`（[MySQL/MariaDB](../SQL/mysql/add_attendance_status.sql)、[SQL Server](../SQL/mssql/add_attendance_status.sql)）加入打卡狀態欄位，否則程式會拒絕啟動。腳本會保留原有資料。
 - SQL Server 的 `AttendanceRecords.RecordId` 必須是 `IDENTITY` 欄位，否則程式會拒絕啟動。
 - `../SQL/mssql/employee.sql` 是 HeidiSQL 匯出檔，語法無法直接在 SQL Server 執行，也沒有標示 `IDENTITY`；可執行的寫法可參考 [`testdata/mssql_schema.sql`](testdata/mssql_schema.sql)（僅含本程式用到的欄位）。
 - `../SQL/mysql/employee.sql` 開頭有 `DROP DATABASE`，匯入會刪除既有的 `BTMS` 資料庫。
@@ -149,7 +150,7 @@ kubectl apply -f deploy/k8s.yaml
 | `POST /api/v1/attendance` | 新增打卡紀錄 |
 | `GET /api/v1/attendance` | 查詢打卡紀錄 |
 | `GET /api/v1/attendance/{紀錄編號}` | 查詢單筆 |
-| `PATCH /api/v1/attendance/{紀錄編號}` | 修改員工或打卡時間 |
+| `PATCH /api/v1/attendance/{紀錄編號}` | 修改員工、狀態或打卡時間 |
 | `DELETE /api/v1/attendance/{紀錄編號}` | 永久刪除 |
 
 | 狀態碼 | 意義 |
@@ -157,7 +158,7 @@ kubectl apply -f deploy/k8s.yaml
 | 400 | 參數或 JSON 格式錯誤 |
 | 401 | API 金鑰錯誤 |
 | 404 | 找不到員工、卡片或紀錄 |
-| 409 | 卡片已屬於其他員工，或員工已停用 |
+| 409 | 卡片已屬於其他員工、員工已停用，或 8 小時內已打過相同狀態的卡 |
 
 ### 登記卡號
 
@@ -172,23 +173,48 @@ PUT /api/v1/employees/A001/card
 - 卡片已屬於他人時回傳 409，須先解除原本的登記。
 - 登記與解除時，`updated_by` 會寫入 `nfc-api`。
 
+### 打卡狀態
+
+| `status` | `status_name` |
+| --- | --- |
+| `in` | 上班 |
+| `out` | 下班 |
+| `overtime_in` | 加班上班 |
+| `overtime_out` | 加班下班 |
+
+代碼與打卡鐘韌體的模式名稱相同。加入此欄位前的舊紀錄，兩個值都是 `null`。
+
 ### 新增打卡紀錄
 
-`card_number` 與 `employee_no` 必須擇一：
+`status` 必填；`card_number` 與 `employee_no` 必須擇一：
 
 ```
 POST /api/v1/attendance
-{"card_number": "74-10-37-94"}
+{"card_number": "74-10-37-94", "status": "in"}
 ```
 
 ```
 POST /api/v1/attendance
-{"employee_no": "A001", "punch_time": "2026-03-01 08:30:00"}
+{"employee_no": "A001", "status": "in", "punch_time": "2026-03-01 08:30:00"}
 ```
 
 - 用 `card_number` 是刷卡，停用的員工會被拒絕。
 - 用 `employee_no` 是補打卡，紀錄的卡號為 `null`，停用的員工也能補登。
 - `punch_time` 可省略，預設為伺服器現在時間。沒有時區的時間以 `TIMEZONE` 解讀。
+
+同一位員工在打卡時間往前 8 小時內已有相同狀態的紀錄時，不會新增，並回傳 409 與先前那筆紀錄：
+
+```json
+{
+  "code": "already_punched",
+  "error": "王小明已於 2026-03-01 08:30:00 打過上班卡，8 小時內不重複記錄",
+  "record": {"record_id": 123, "employee_no": "A001", "status": "in", "status_name": "上班", "punch_time": "2026-03-01T08:30:00+08:00"}
+}
+```
+
+- `record` 的欄位與查詢單筆相同，上例有省略。其他原因的 409 沒有 `code`，可藉此區分。
+- 8 小時從 `punch_time` 往前算，補打卡也適用；滿 8 小時即可再次打卡。
+- 狀態為 `null` 的舊紀錄不列入檢查。
 
 ### 查詢打卡紀錄
 
@@ -196,11 +222,11 @@ POST /api/v1/attendance
 GET /api/v1/attendance?employee_no=A001&from=2026-03-01&to=2026-03-31&limit=50&offset=0
 ```
 
-參數都可省略，另可用 `card_number` 篩選。`from` 與 `to` 只給日期時包含當天整天；`to` 帶時間時不包含該時刻。結果由新到舊排列，`limit` 預設 50、上限 500。
+參數都可省略，另可用 `card_number`、`status` 篩選。`from` 與 `to` 只給日期時包含當天整天；`to` 帶時間時不包含該時刻。結果由新到舊排列，`limit` 預設 50、上限 500。
 
 ### 修改打卡紀錄
 
-`employee_no` 與 `punch_time` 至少提供一項。更換員工時姓名會一併更新，卡號保留原本刷卡的紀錄。
+`employee_no`、`status` 與 `punch_time` 至少提供一項。修改時不檢查 8 小時內的重複紀錄。更換員工時姓名會一併更新，卡號保留原本刷卡的紀錄。
 
 ```
 PATCH /api/v1/attendance/123
@@ -212,7 +238,7 @@ PATCH /api/v1/attendance/123
 ```powershell
 $api = @{ Headers = @{ "X-API-Key" = "你的金鑰" }; ContentType = "application/json" }
 Invoke-RestMethod http://localhost:8080/api/v1/employees/A001/card -Method Put -Body '{"card_number":"74-10-37-94"}' @api
-Invoke-RestMethod http://localhost:8080/api/v1/attendance -Method Post -Body '{"card_number":"74-10-37-94"}' @api
+Invoke-RestMethod http://localhost:8080/api/v1/attendance -Method Post -Body '{"card_number":"74-10-37-94","status":"in"}' @api
 ```
 
 ## 測試

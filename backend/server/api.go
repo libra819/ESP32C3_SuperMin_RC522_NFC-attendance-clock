@@ -156,6 +156,7 @@ func (a *api) createRecord(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		CardNumber string  `json:"card_number"`
 		EmployeeNo string  `json:"employee_no"`
+		Status     string  `json:"status"`
 		PunchTime  *string `json:"punch_time"`
 	}
 	if err := readJSON(r, &in); err != nil {
@@ -173,6 +174,9 @@ func (a *api) createRecord(w http.ResponseWriter, r *http.Request) {
 	} else {
 		no, err = parseEmployeeNo(in.EmployeeNo)
 	}
+	if err == nil {
+		err = checkStatus(in.Status)
+	}
 	at := time.Now()
 	if err == nil && in.PunchTime != nil {
 		at, err = a.parseTime("punch_time", *in.PunchTime)
@@ -181,7 +185,7 @@ func (a *api) createRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	rec, err := a.store.createRecord(r.Context(), card, no, at)
+	rec, err := a.store.createRecord(r.Context(), card, no, in.Status, at)
 	if err == nil {
 		// 相對路徑：即使反向代理移除了路徑前綴仍然正確
 		w.Header().Set("Location", "attendance/"+strconv.FormatInt(rec.RecordID, 10))
@@ -197,14 +201,15 @@ func (a *api) updateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		EmployeeNo *string `json:"employee_no"`
+		Status     *string `json:"status"`
 		PunchTime  *string `json:"punch_time"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		writeError(w, r, err)
 		return
 	}
-	if in.EmployeeNo == nil && in.PunchTime == nil {
-		writeError(w, r, badRequest("請至少提供 employee_no 或 punch_time"))
+	if in.EmployeeNo == nil && in.Status == nil && in.PunchTime == nil {
+		writeError(w, r, badRequest("請至少提供 employee_no、status 或 punch_time"))
 		return
 	}
 	var no *string
@@ -217,6 +222,12 @@ func (a *api) updateRecord(w http.ResponseWriter, r *http.Request) {
 		}
 		no = &v
 	}
+	if in.Status != nil {
+		if err := checkStatus(*in.Status); err != nil {
+			writeError(w, r, err)
+			return
+		}
+	}
 	if in.PunchTime != nil {
 		v, err := a.parseTime("punch_time", *in.PunchTime)
 		if err != nil {
@@ -225,7 +236,7 @@ func (a *api) updateRecord(w http.ResponseWriter, r *http.Request) {
 		}
 		at = &v
 	}
-	rec, err := a.store.updateRecord(r.Context(), id, no, at)
+	rec, err := a.store.updateRecord(r.Context(), id, no, in.Status, at)
 	respond(w, r, http.StatusOK, rec, err)
 }
 
@@ -257,6 +268,13 @@ func parseEmployeeNo(s string) (string, error) {
 	return s, nil
 }
 
+func checkStatus(s string) error {
+	if _, ok := punchStatuses[s]; !ok {
+		return badRequest("status 必須是 in（上班）、out（下班）、overtime_in（加班上班）或 overtime_out（加班下班）")
+	}
+	return nil
+}
+
 func recordID(r *http.Request) (int64, error) {
 	id, err := strconv.ParseInt(r.PathValue("record_id"), 10, 64)
 	if err != nil || id < 1 {
@@ -285,6 +303,11 @@ func (a *api) parseFilter(q url.Values) (recordFilter, error) {
 	var err error
 	if v := q.Get("card_number"); v != "" {
 		if f.CardNumber, err = parseCard(v); err != nil {
+			return f, err
+		}
+	}
+	if f.Status = q.Get("status"); f.Status != "" {
+		if err := checkStatus(f.Status); err != nil {
 			return f, err
 		}
 	}
@@ -348,6 +371,12 @@ func respond(w http.ResponseWriter, r *http.Request, status int, body any, err e
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
+	if e, ok := errors.AsType[*alreadyPunchedError](err); ok {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": e.Error(), "code": "already_punched", "record": e.record,
+		})
+		return
+	}
 	status, msg := http.StatusInternalServerError, "伺服器內部錯誤"
 	_, isBadRequest := errors.AsType[badRequest](err)
 	_, isTooLarge := errors.AsType[*http.MaxBytesError](err)

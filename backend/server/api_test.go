@@ -44,6 +44,36 @@ func testDatabase(t *testing.T, d *dialect, dsnEnv string) {
 	})
 	t.Run("登記卡號", func(t *testing.T) { testCards(client{t, srv.URL}) })
 	t.Run("打卡紀錄", func(t *testing.T) { testRecords(client{t, srv.URL}) })
+	t.Run("8 小時內重複打卡", func(t *testing.T) { testDuplicates(client{t, srv.URL}) })
+	t.Run("升級前的紀錄狀態為 null", func(t *testing.T) {
+		_, err := s.db.Exec(d.sql(`INSERT INTO {attendance_records} ({employee_no}, {employee_name}, {punch_time}) VALUES ('C2', 'old', '2026-05-01T08:00:00')`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := client{t, srv.URL}
+		items := c.want(200, "GET", "/api/v1/attendance?employee_no=C2", "")["items"].([]any)
+		if r := items[0].(map[string]any); r["status"] != nil || r["status_name"] != nil {
+			t.Fatalf("預期 null：%v", r)
+		}
+		c.want(201, "POST", "/api/v1/attendance", `{"employee_no":"C2","status":"in","punch_time":"2026-05-01 09:00:00"}`)
+	})
+	t.Run("同一人並行打卡只記錄一筆", func(t *testing.T) {
+		if d == mysqlDialect && os.Getenv("TEST_MYSQL_NO_LOCKING") != "" {
+			t.Skip("測試伺服器不支援資料列鎖定")
+		}
+		var wg sync.WaitGroup
+		codes := make([]int, 8)
+		for i := range codes {
+			wg.Go(func() {
+				codes[i], _ = client{t, srv.URL}.do("POST", "/api/v1/attendance", `{"employee_no":"C3","status":"in"}`)
+			})
+		}
+		wg.Wait()
+		slices.Sort(codes)
+		if codes[0] != 201 || codes[1] != 409 || codes[7] != 409 {
+			t.Fatalf("預期一個 201、其餘 409，實際為 %v", codes)
+		}
+	})
 	t.Run("並行登記同一張卡只有一人成功", func(t *testing.T) {
 		if d == mysqlDialect && os.Getenv("TEST_MYSQL_NO_LOCKING") != "" {
 			t.Skip("測試伺服器不支援資料列鎖定")
@@ -89,29 +119,31 @@ func testCards(c client) {
 
 func testRecords(c client) {
 	// 刷卡
-	r := c.want(201, "POST", "/api/v1/attendance", `{"card_number":"74103794","punch_time":"2026-03-01T00:30:00Z"}`)
-	if r["employee_no"] != "A002" || r["card_number"] != "74-10-37-94" || r["punch_time"] != "2026-03-01T08:30:00+08:00" {
+	r := c.want(201, "POST", "/api/v1/attendance", `{"card_number":"74103794","status":"in","punch_time":"2026-03-01T00:30:00Z"}`)
+	if r["employee_no"] != "A002" || r["card_number"] != "74-10-37-94" || r["status"] != "in" || r["status_name"] != "上班" || r["punch_time"] != "2026-03-01T08:30:00+08:00" {
 		c.t.Fatalf("刷卡紀錄錯誤：%v", r)
 	}
 	swipe := fmt.Sprintf("/api/v1/attendance/%v", r["record_id"])
 	// 補打卡沒有卡號；未帶時間則使用現在時間
-	r = c.want(201, "POST", "/api/v1/attendance", `{"employee_no":"A001","punch_time":"2026-03-01 23:59:59"}`)
+	r = c.want(201, "POST", "/api/v1/attendance", `{"employee_no":"A001","status":"out","punch_time":"2026-03-01 23:59:59"}`)
 	if r["card_number"] != nil || r["punch_time"] != "2026-03-01T23:59:59+08:00" {
 		c.t.Fatalf("補打卡紀錄錯誤：%v", r)
 	}
-	r = c.want(201, "POST", "/api/v1/attendance", `{"employee_no":"A001"}`)
+	r = c.want(201, "POST", "/api/v1/attendance", `{"employee_no":"A001","status":"in"}`)
 	for _, k := range []string{"punch_time", "created_at", "updated_at"} {
 		at, err := time.Parse(time.RFC3339, r[k].(string))
 		if err != nil || time.Since(at).Abs() > time.Minute {
 			c.t.Fatalf("%s 不是現在時間：%v", k, r[k])
 		}
 	}
-	c.want(404, "POST", "/api/v1/attendance", `{"card_number":"DE-AD-BE-EF"}`)
-	c.want(409, "POST", "/api/v1/attendance", `{"card_number":"0FF0FF"}`)
+	c.want(404, "POST", "/api/v1/attendance", `{"card_number":"DE-AD-BE-EF","status":"in"}`)
+	c.want(409, "POST", "/api/v1/attendance", `{"card_number":"0FF0FF","status":"in"}`)
 	c.want(400, "POST", "/api/v1/attendance", `{}`)
-	c.want(400, "POST", "/api/v1/attendance", `{"card_number":"74103794","employee_no":"A001"}`)
-	c.want(400, "POST", "/api/v1/attendance", `{"employee_no":"A001","punch_time":"昨天"}`)
-	c.want(400, "POST", "/api/v1/attendance", `{"employee_no":"A001","typo":1}`)
+	c.want(400, "POST", "/api/v1/attendance", `{"card_number":"74103794","employee_no":"A001","status":"in"}`)
+	c.want(400, "POST", "/api/v1/attendance", `{"employee_no":"A001","status":"in","punch_time":"昨天"}`)
+	c.want(400, "POST", "/api/v1/attendance", `{"employee_no":"A001"}`)
+	c.want(400, "POST", "/api/v1/attendance", `{"employee_no":"A001","status":"上班"}`)
+	c.want(400, "POST", "/api/v1/attendance", `{"employee_no":"A001","status":"in","typo":1}`)
 
 	// 查詢：日期含當天整天、篩選、分頁
 	list := func(total, count int, q string) map[string]any {
@@ -127,6 +159,8 @@ func testRecords(c client) {
 	list(1, 1, "to=2026-03-01&employee_no=A001")
 	list(1, 1, "card_number=74:10:37:94")
 	list(1, 1, "from=2026-03-01T08:30:00%2B08:00&to=2026-03-01T23:59:59%2B08:00")
+	list(1, 1, "status=out")
+	c.want(400, "GET", "/api/v1/attendance?status=x", "")
 	m := list(3, 1, "limit=1&offset=1")
 	if at := m["items"].([]any)[0].(map[string]any)["punch_time"]; at != "2026-03-01T23:59:59+08:00" {
 		c.t.Fatalf("排序或分頁錯誤：%v", at)
@@ -143,6 +177,10 @@ func testRecords(c client) {
 	if r["employee_name"] != "王小明" || r["card_number"] != "74-10-37-94" || r["punch_time"] != "2026-03-02T09:00:00+08:00" {
 		c.t.Fatalf("修改員工錯誤：%v", r)
 	}
+	if r = c.want(200, "PATCH", swipe, `{"status":"overtime_out"}`); r["status_name"] != "加班下班" || r["employee_no"] != "A001" {
+		c.t.Fatalf("修改狀態錯誤：%v", r)
+	}
+	c.want(400, "PATCH", swipe, `{"status":"x"}`)
 	c.want(400, "PATCH", swipe, `{}`)
 	c.want(404, "PATCH", swipe, `{"employee_no":"NOPE"}`)
 	c.want(404, "PATCH", "/api/v1/attendance/999999", `{"employee_no":"A001"}`)
@@ -152,6 +190,31 @@ func testRecords(c client) {
 	c.want(404, "DELETE", swipe, "")
 	c.want(404, "GET", swipe, "")
 	c.want(400, "GET", "/api/v1/attendance/abc", "")
+}
+
+func testDuplicates(c client) {
+	punch := func(code int, status, at string) map[string]any {
+		c.t.Helper()
+		return c.want(code, "POST", "/api/v1/attendance",
+			fmt.Sprintf(`{"employee_no":"C0","status":%q,"punch_time":"2026-05-01 %s"}`, status, at))
+	}
+	first := punch(201, "in", "08:00:00")
+	r := punch(409, "in", "15:59:59")
+	prev, _ := r["record"].(map[string]any)
+	if r["code"] != "already_punched" || prev["record_id"] != first["record_id"] || prev["status_name"] != "上班" ||
+		r["error"] != "並行測試已於 2026-05-01 08:00:00 打過上班卡，8 小時內不重複記錄" {
+		c.t.Fatalf("重複打卡回應錯誤：%v", r)
+	}
+	// 同一時間、其他狀態、其他員工、滿 8 小時
+	punch(409, "in", "08:00:00")
+	for _, s := range []string{"out", "overtime_in", "overtime_out"} {
+		punch(201, s, "09:00:00")
+	}
+	c.want(201, "POST", "/api/v1/attendance", `{"employee_no":"C1","status":"in","punch_time":"2026-05-01 09:00:00"}`)
+	punch(201, "in", "16:00:00")
+	if m := c.want(200, "GET", "/api/v1/attendance?employee_no=C0", ""); m["total"] != 5.0 {
+		c.t.Fatalf("重複打卡不應留下紀錄：%v", m)
+	}
 }
 
 func TestAuthentication(t *testing.T) {

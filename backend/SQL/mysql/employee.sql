@@ -27,13 +27,15 @@ CREATE TABLE IF NOT EXISTS `attendance_records` (
   `employee_no` varchar(20) NOT NULL COMMENT '員工編號 (參照 employees.employee_no)',
   `employee_name` varchar(50) NOT NULL COMMENT '員工姓名 (歷史快照)',
   `card_number` varchar(20) DEFAULT NULL COMMENT '刷卡卡號 (歷史快照)',
+  `status` varchar(20) DEFAULT NULL COMMENT '打卡狀態 (in:上班, out:下班, overtime_in:加班上班, overtime_out:加班下班；NULL:舊資料未記錄)',
   `punch_time` datetime(6) NOT NULL COMMENT '實際打卡時間',
   `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) COMMENT '資料建立時間',
   `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6) COMMENT '最後修改時間',
   PRIMARY KEY (`record_id`),
   KEY `idx_attendance_emp_no_punch_time` (`employee_no`,`punch_time`),
   KEY `idx_attendance_card_number` (`card_number`),
-  CONSTRAINT `fk_attendance_employee_no` FOREIGN KEY (`employee_no`) REFERENCES `employees` (`employee_no`) ON UPDATE CASCADE
+  CONSTRAINT `fk_attendance_employee_no` FOREIGN KEY (`employee_no`) REFERENCES `employees` (`employee_no`) ON UPDATE CASCADE,
+  CONSTRAINT `ck_attendance_status` CHECK (`status` IN ('in', 'out', 'overtime_in', 'overtime_out'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='員工打卡紀錄表';
 
 -- 取消選取資料匯出。

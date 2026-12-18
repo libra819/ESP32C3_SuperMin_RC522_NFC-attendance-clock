@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -33,12 +34,34 @@ type attendanceRecord struct {
 	EmployeeNo   string     `json:"employee_no"`
 	EmployeeName string     `json:"employee_name"`
 	CardNumber   *string    `json:"card_number"`
+	Status       *string    `json:"status"`      // 加入此欄位前的紀錄為 null
+	StatusName   *string    `json:"status_name"` // 中文名稱
 	PunchTime    time.Time  `json:"punch_time"`
 	CreatedAt    *time.Time `json:"created_at"`
 	UpdatedAt    *time.Time `json:"updated_at"`
 }
 
+// punchStatuses 的代碼與打卡鐘韌體的模式名稱相同。
+var punchStatuses = map[string]string{
+	"in":           "上班",
+	"out":          "下班",
+	"overtime_in":  "加班上班",
+	"overtime_out": "加班下班",
+}
+
+// duplicateWindow 內同一員工、同一狀態只記錄一次。
+const duplicateWindow = 8 * time.Hour
+
+// alreadyPunchedError 帶有先前那筆紀錄，供 API 回報。
+type alreadyPunchedError struct{ record attendanceRecord }
+
+func (e *alreadyPunchedError) Error() string {
+	return fmt.Sprintf("%s已於 %s 打過%s卡，8 小時內不重複記錄",
+		e.record.EmployeeName, e.record.PunchTime.Format(time.DateTime), *e.record.StatusName)
+}
+
 type recordFilter struct {
+	Status     string
 	EmployeeNo string
 	CardNumber string
 	From, To   time.Time // From <= punch_time < To；零值表示不限制
@@ -204,14 +227,19 @@ func (s *store) setCard(ctx context.Context, tx *sql.Tx, no string, card any) er
 
 // ---- 打卡紀錄 ----
 
-const recordColumns = `SELECT {record_id}, {employee_no}, {employee_name}, {card_number}, {punch_time}, {created_at}, {updated_at} FROM {attendance_records}`
+const recordColumns = `SELECT {record_id}, {employee_no}, {employee_name}, {card_number}, {status}, {punch_time}, {created_at}, {updated_at} FROM {attendance_records}`
 
 func (s *store) scanRecord(scan func(...any) error) (attendanceRecord, error) {
 	var r attendanceRecord
-	if err := scan(&r.RecordID, &r.EmployeeNo, &r.EmployeeName, &r.CardNumber, &r.PunchTime, &r.CreatedAt, &r.UpdatedAt); err != nil {
+	if err := scan(&r.RecordID, &r.EmployeeNo, &r.EmployeeName, &r.CardNumber, &r.Status, &r.PunchTime, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return r, err
 	}
 	r.PunchTime = s.fromDB(r.PunchTime)
+	if r.Status != nil {
+		if name, ok := punchStatuses[*r.Status]; ok {
+			r.StatusName = &name
+		}
+	}
 	for _, p := range []*time.Time{r.CreatedAt, r.UpdatedAt} {
 		if p != nil {
 			*p = s.fromDB(*p)
@@ -239,6 +267,9 @@ func (s *store) listRecords(ctx context.Context, f recordFilter) ([]attendanceRe
 	}
 	if f.CardNumber != "" {
 		add(cardMatch, cardSeparators.Replace(f.CardNumber))
+	}
+	if f.Status != "" {
+		add(`{status} = ?`, f.Status)
 	}
 	if !f.From.IsZero() {
 		add(`{punch_time} >= ?`, s.toDB(f.From))
@@ -275,28 +306,36 @@ func (s *store) listRecords(ctx context.Context, f recordFilter) ([]attendanceRe
 
 // createRecord 以卡號（刷卡）或員工編號（補打卡）新增紀錄，兩者擇一。
 // 補打卡沒有實體刷卡，因此 card_number 保留 NULL。
-func (s *store) createRecord(ctx context.Context, card, no string, at time.Time) (attendanceRecord, error) {
+// 打卡時間往前 8 小時內已有相同狀態的紀錄時不新增，回傳 *alreadyPunchedError。
+func (s *store) createRecord(ctx context.Context, card, no, status string, at time.Time) (attendanceRecord, error) {
 	var r attendanceRecord
+	var usedCard any
+	// 刻意在交易外查卡號：MySQL 交易的快照始於第一次一般讀取，必須晚於下方取得員工鎖定，
+	// 重複檢查才看得到並行請求剛寫入的紀錄。
+	if card != "" {
+		owner, err := s.employeeByCard(ctx, s.db, card)
+		if err != nil {
+			return r, err
+		}
+		no, usedCard = owner.EmployeeNo, *owner.CardNumber
+	}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		var e employee
-		var usedCard any
-		var err error
-		if card != "" {
-			if e, err = s.employeeByCard(ctx, tx, card); err != nil {
-				return err
-			}
-			if !e.IsActive {
-				return errEmployeeInactive
-			}
-			usedCard = *e.CardNumber
-		} else if e, err = s.employeeByNo(ctx, tx, no, false); err != nil {
+		// 鎖定員工，讓同一人的並行打卡依序檢查與寫入
+		e, err := s.employeeByNo(ctx, tx, no, true)
+		if err != nil {
+			return err
+		}
+		if card != "" && !e.IsActive {
+			return errEmployeeInactive
+		}
+		if err := s.checkDuplicate(ctx, tx, e.EmployeeNo, status, at); err != nil {
 			return err
 		}
 
 		now := s.now()
 		id, err := s.d.insert(ctx, tx,
-			`INSERT INTO {attendance_records} ({employee_no}, {employee_name}, {card_number}, {punch_time}, {created_at}, {updated_at}) VALUES (?, ?, ?, ?, ?, ?)`,
-			e.EmployeeNo, e.EmployeeName, usedCard, s.toDB(at), now, now)
+			`INSERT INTO {attendance_records} ({employee_no}, {employee_name}, {card_number}, {status}, {punch_time}, {created_at}, {updated_at}) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			e.EmployeeNo, e.EmployeeName, usedCard, status, s.toDB(at), now, now)
 		if err != nil {
 			return err
 		}
@@ -306,8 +345,23 @@ func (s *store) createRecord(ctx context.Context, card, no string, at time.Time)
 	return r, err
 }
 
-// updateRecord 修改員工或打卡時間；nil 表示不變。換員工時一併更新姓名快照。
-func (s *store) updateRecord(ctx context.Context, id int64, no *string, at *time.Time) (attendanceRecord, error) {
+func (s *store) checkDuplicate(ctx context.Context, tx *sql.Tx, no, status string, at time.Time) error {
+	page, pageArgs := s.d.page(1, 0)
+	args := append([]any{no, status, s.toDB(at.Add(-duplicateWindow)), s.toDB(at)}, pageArgs...)
+	previous, err := s.scanRecord(tx.QueryRowContext(ctx, s.d.sql(recordColumns+
+		` WHERE {employee_no} = ? AND {status} = ? AND {punch_time} > ? AND {punch_time} <= ?`+
+		` ORDER BY {punch_time} DESC, {record_id} DESC`+page), args...).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return &alreadyPunchedError{previous}
+}
+
+// updateRecord 修改員工、狀態或打卡時間，不做重複檢查；nil 表示不變。換員工時一併更新姓名快照。
+func (s *store) updateRecord(ctx context.Context, id int64, no, status *string, at *time.Time) (attendanceRecord, error) {
 	var r attendanceRecord
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		var err error
@@ -321,12 +375,15 @@ func (s *store) updateRecord(ctx context.Context, id int64, no *string, at *time
 			}
 			r.EmployeeNo, r.EmployeeName = e.EmployeeNo, e.EmployeeName
 		}
+		if status != nil {
+			r.Status = status
+		}
 		if at != nil {
 			r.PunchTime = *at
 		}
 		if _, err = tx.ExecContext(ctx,
-			s.d.sql(`UPDATE {attendance_records} SET {employee_no} = ?, {employee_name} = ?, {punch_time} = ?, {updated_at} = ? WHERE {record_id} = ?`),
-			r.EmployeeNo, r.EmployeeName, s.toDB(r.PunchTime), s.now(), id); err != nil {
+			s.d.sql(`UPDATE {attendance_records} SET {employee_no} = ?, {employee_name} = ?, {status} = ?, {punch_time} = ?, {updated_at} = ? WHERE {record_id} = ?`),
+			r.EmployeeNo, r.EmployeeName, r.Status, s.toDB(r.PunchTime), s.now(), id); err != nil {
 			return err
 		}
 		r, err = s.record(ctx, tx, id, false)
