@@ -139,6 +139,42 @@ func (s *store) lockable(query, where string, lock bool) string {
 	return s.d.sql(query + where)
 }
 
+// listEmployees 依員工編號排序；active 為 nil 表示不篩選，limit 為 0 表示全部。
+func (s *store) listEmployees(ctx context.Context, active *bool, limit, offset int) ([]employee, int64, error) {
+	where, args := "", []any{}
+	if active != nil {
+		where, args = ` WHERE {is_active} = ?`, append(args, *active)
+	}
+	var total int64
+	if err := s.db.QueryRowContext(ctx, s.d.sql(`SELECT COUNT(*) FROM {employees}`+where), args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	query := employeeColumns + where + ` ORDER BY {employee_no}`
+	if limit > 0 {
+		page, pageArgs := s.d.page(limit, offset)
+		query, args = query+page, append(args, pageArgs...)
+	}
+	out, err := s.queryEmployees(ctx, s.db, s.d.sql(query), args...)
+	return out, total, err
+}
+
+func (s *store) queryEmployees(ctx context.Context, q querier, query string, args ...any) ([]employee, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []employee{}
+	for rows.Next() {
+		var e employee
+		if err := rows.Scan(&e.EmployeeNo, &e.EmployeeName, &e.CardNumber, &e.IsActive); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 func (s *store) employeeByNo(ctx context.Context, q querier, no string, lock bool) (employee, error) {
 	var e employee
 	err := q.QueryRowContext(ctx, s.lockable(employeeColumns, ` WHERE {employee_no} = ?`, lock), no).
@@ -150,20 +186,7 @@ func (s *store) employeeByNo(ctx context.Context, q querier, no string, lock boo
 }
 
 func (s *store) employeesByCard(ctx context.Context, q querier, card string, lock bool) ([]employee, error) {
-	rows, err := q.QueryContext(ctx, s.lockable(employeeColumns, ` WHERE `+cardMatch, lock), cardSeparators.Replace(card))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []employee
-	for rows.Next() {
-		var e employee
-		if err := rows.Scan(&e.EmployeeNo, &e.EmployeeName, &e.CardNumber, &e.IsActive); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return s.queryEmployees(ctx, q, s.lockable(employeeColumns, ` WHERE `+cardMatch, lock), cardSeparators.Replace(card))
 }
 
 func (s *store) employeeByCard(ctx context.Context, q querier, card string) (employee, error) {

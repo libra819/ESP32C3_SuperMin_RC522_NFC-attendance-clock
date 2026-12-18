@@ -122,7 +122,7 @@ kubectl apply -f deploy/k8s.yaml
 
 ### nginx 反向代理
 
-將 [`deploy/nginx.conf`](deploy/nginx.conf) 的 `location /api/` 放進 `server` 區塊。`BASE_PATH` 必須與 `proxy_pass` 的寫法一致：
+[`deploy/nginx.conf`](deploy/nginx.conf) 是同時接受 http 與 https 的範例，加密由 nginx 處理，後端仍以 HTTP 執行。已有 `server` 區塊時，只需放入其中的 `location /api/`。http 會以明文傳送 `X-API-Key`，請只在內部網路使用。`BASE_PATH` 必須與 `proxy_pass` 的寫法一致：
 
 | `proxy_pass` | 服務收到的路徑 | `BASE_PATH` |
 | --- | --- | --- |
@@ -143,6 +143,7 @@ kubectl apply -f deploy/k8s.yaml
 | --- | --- |
 | `GET /api/healthz`、`GET /healthz` | 檢查服務與資料庫連線 |
 | `GET /api/v1/connection` | 查詢目前連到哪個資料庫 |
+| `GET /api/v1/employees` | 取得所有員工的編號、姓名、卡號與在職狀態 |
 | `PUT /api/v1/employees/{員工編號}/card` | 登記或更換卡號 |
 | `GET /api/v1/employees/{員工編號}/card` | 查詢員工目前的卡號 |
 | `DELETE /api/v1/employees/{員工編號}/card` | 解除卡號 |
@@ -159,6 +160,27 @@ kubectl apply -f deploy/k8s.yaml
 | 401 | API 金鑰錯誤 |
 | 404 | 找不到員工、卡片或紀錄 |
 | 409 | 卡片已屬於其他員工、員工已停用，或 8 小時內已打過相同狀態的卡 |
+
+### 取得所有員工
+
+```
+GET /api/v1/employees
+```
+
+```json
+{
+  "items": [
+    {"employee_no": "A001", "employee_name": "王小明", "card_number": "74-10-37-94", "is_active": true},
+    {"employee_no": "A002", "employee_name": "陳美麗", "card_number": null, "is_active": true}
+  ],
+  "total": 2
+}
+```
+
+- 預設回傳全部員工（含停用），依員工編號排序；未登記卡片時 `card_number` 為 `null`。
+- `is_active=true` 或 `false` 可篩選在職狀態。
+- 加上 `limit`（1～500）與 `offset` 可分頁，`total` 為符合條件的總人數。打卡鐘韌體 v2.0.1 以此分頁下載。
+- 只回傳這四個欄位，不含身分證字號、聯絡方式、密碼雜湊等資料。
 
 ### 登記卡號
 

@@ -40,6 +40,7 @@ func newHandler(s *store, apiKey, basePath string) http.Handler {
 
 	v1 := http.NewServeMux()
 	v1.HandleFunc("GET "+basePath+"/v1/connection", a.getConnection)
+	v1.HandleFunc("GET "+basePath+"/v1/employees", a.listEmployees)
 	v1.HandleFunc("GET "+basePath+"/v1/employees/{employee_no}/card", a.getEmployeeCard)
 	v1.HandleFunc("PUT "+basePath+"/v1/employees/{employee_no}/card", a.registerCard)
 	v1.HandleFunc("DELETE "+basePath+"/v1/employees/{employee_no}/card", a.unregisterCard)
@@ -88,6 +89,30 @@ func (a *api) health(w http.ResponseWriter, r *http.Request) {
 func (a *api) getConnection(w http.ResponseWriter, r *http.Request) {
 	info, err := a.store.connectionInfo(r.Context())
 	respond(w, r, http.StatusOK, info, err)
+}
+
+// ---- 員工 ----
+
+// listEmployees 未指定 limit 時回傳全部員工。
+func (a *api) listEmployees(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var active *bool
+	switch v := q.Get("is_active"); v {
+	case "":
+	case "true", "false":
+		b := v == "true"
+		active = &b
+	default:
+		writeError(w, r, badRequest("is_active 必須是 true 或 false"))
+		return
+	}
+	limit, offset, err := parsePage(q, 0)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	items, total, err := a.store.listEmployees(r.Context(), active, limit, offset)
+	respond(w, r, http.StatusOK, map[string]any{"items": items, "total": total}, err)
 }
 
 // ---- 卡號 ----
@@ -299,7 +324,7 @@ func (a *api) parseTime(field, s string) (time.Time, error) {
 }
 
 func (a *api) parseFilter(q url.Values) (recordFilter, error) {
-	f := recordFilter{EmployeeNo: strings.TrimSpace(q.Get("employee_no")), Limit: defaultPageSize}
+	f := recordFilter{EmployeeNo: strings.TrimSpace(q.Get("employee_no"))}
 	var err error
 	if v := q.Get("card_number"); v != "" {
 		if f.CardNumber, err = parseCard(v); err != nil {
@@ -328,17 +353,27 @@ func (a *api) parseFilter(q url.Values) (recordFilter, error) {
 	if f.To, err = bound("to", 1); err != nil {
 		return f, err
 	}
+	f.Limit, f.Offset, err = parsePage(q, defaultPageSize)
+	return f, err
+}
+
+// parsePage 的 defaultLimit 為 0 表示未指定 limit 時不分頁。
+func parsePage(q url.Values, defaultLimit int) (limit, offset int, err error) {
+	limit = defaultLimit
 	if v := q.Get("limit"); v != "" {
-		if f.Limit, err = strconv.Atoi(v); err != nil || f.Limit < 1 || f.Limit > maxPageSize {
-			return f, badRequest("limit 必須介於 1～500")
+		if limit, err = strconv.Atoi(v); err != nil || limit < 1 || limit > maxPageSize {
+			return 0, 0, badRequest("limit 必須介於 1～500")
 		}
 	}
 	if v := q.Get("offset"); v != "" {
-		if f.Offset, err = strconv.Atoi(v); err != nil || f.Offset < 0 {
-			return f, badRequest("offset 必須是 0 以上的整數")
+		if offset, err = strconv.Atoi(v); err != nil || offset < 0 {
+			return 0, 0, badRequest("offset 必須是 0 以上的整數")
+		}
+		if limit == 0 {
+			return 0, 0, badRequest("使用 offset 時必須同時提供 limit")
 		}
 	}
-	return f, nil
+	return limit, offset, nil
 }
 
 func readJSON(r *http.Request, dst any) error {

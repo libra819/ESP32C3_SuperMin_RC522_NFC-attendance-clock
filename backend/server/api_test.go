@@ -43,6 +43,7 @@ func testDatabase(t *testing.T, d *dialect, dsnEnv string) {
 		}
 	})
 	t.Run("登記卡號", func(t *testing.T) { testCards(client{t, srv.URL}) })
+	t.Run("取得所有員工", func(t *testing.T) { testEmployees(client{t, srv.URL}) })
 	t.Run("打卡紀錄", func(t *testing.T) { testRecords(client{t, srv.URL}) })
 	t.Run("8 小時內重複打卡", func(t *testing.T) { testDuplicates(client{t, srv.URL}) })
 	t.Run("升級前的紀錄狀態為 null", func(t *testing.T) {
@@ -115,6 +116,53 @@ func testCards(c client) {
 	}
 	c.want(404, "GET", "/api/v1/cards/74-10-37-94", "")
 	c.want(200, "PUT", "/api/v1/employees/A002/card", `{"card_number":"74-10-37-94"}`)
+}
+
+func testEmployees(c client) {
+	list := func(q string) ([]map[string]any, int) {
+		c.t.Helper()
+		m := c.want(200, "GET", "/api/v1/employees"+q, "")
+		items := []map[string]any{}
+		for _, i := range m["items"].([]any) {
+			items = append(items, i.(map[string]any))
+		}
+		return items, int(m["total"].(float64))
+	}
+	all, total := list("")
+	byNo := map[string]map[string]any{}
+	for i, e := range all {
+		byNo[e["employee_no"].(string)] = e
+		if len(e) != 4 {
+			c.t.Fatalf("只應包含 4 個欄位：%v", e)
+		}
+		if i > 0 && all[i-1]["employee_no"].(string) >= e["employee_no"].(string) {
+			c.t.Fatalf("未依員工編號排序：%v", all)
+		}
+	}
+	if total != len(all) || byNo["A001"]["card_number"] != nil || byNo["A002"]["card_number"] != "74-10-37-94" ||
+		byNo["A001"]["employee_name"] != "王小明" || byNo["A001"]["is_active"] != true || byNo["OFF1"]["is_active"] != false {
+		c.t.Fatalf("員工清單錯誤：total=%d %v", total, all)
+	}
+	// 逐頁取得的結果與一次取得相同
+	paged := []map[string]any{}
+	for offset := 0; offset < total; offset += 3 {
+		items, n := list(fmt.Sprintf("?limit=3&offset=%d", offset))
+		if n != total {
+			c.t.Fatalf("分頁的 total 錯誤：%d", n)
+		}
+		paged = append(paged, items...)
+	}
+	if fmt.Sprint(paged) != fmt.Sprint(all) {
+		c.t.Fatalf("分頁結果不一致：%v", paged)
+	}
+	active, n := list("?is_active=true")
+	inactive, m := list("?is_active=false")
+	if n != len(active) || m != len(inactive) || m == 0 || n+m != total {
+		c.t.Fatalf("在職篩選錯誤：%d + %d != %d", n, m, total)
+	}
+	for _, q := range []string{"?is_active=1", "?limit=0", "?limit=501", "?offset=1", "?limit=1&offset=-1"} {
+		c.want(400, "GET", "/api/v1/employees"+q, "")
+	}
 }
 
 func testRecords(c client) {

@@ -1,5 +1,7 @@
 # 四按鍵 NFC 打卡鐘 v1.3.34｜ESP32-C3／RC522／ESPHome
 
+> **要把打卡上傳到後端伺服器？** 請使用 [v2.0.1 後端連線版](./firmware/v2.0.1/README.md)，搭配 [backend/server](./backend/server/README.md)。以下內容為可獨立運作的 v1.3.34。
+
 ## v1.3.34 下載與安裝
 
 本版提供「管理員補打卡」，可補登上班、下班、加班上班與加班下班，並納入 Excel 工時與 JSON 備份。
