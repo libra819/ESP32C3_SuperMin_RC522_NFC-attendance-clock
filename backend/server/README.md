@@ -1,0 +1,224 @@
+# 打卡鐘後端
+
+以 Go 撰寫的 HTTP API，用來登記員工卡號與管理打卡紀錄。同一支程式支援 MySQL／MariaDB 與 SQL Server，由[連線字串名稱](#選擇資料庫)決定。可作為既有員工管理系統的附帶服務放在 IIS 的 `/api` 下，也可以用 Docker、Kubernetes 單獨執行，或放在 nginx 後面。
+
+資料表結構見 [`../SQL`](../SQL)。程式不會建立或修改資料表，啟動時會檢查所需欄位是否存在。
+
+- SQL Server 的 `AttendanceRecords.RecordId` 必須是 `IDENTITY` 欄位，否則程式會拒絕啟動。
+- `../SQL/mssql/employee.sql` 是 HeidiSQL 匯出檔，語法無法直接在 SQL Server 執行，也沒有標示 `IDENTITY`；可執行的寫法可參考 [`testdata/mssql_schema.sql`](testdata/mssql_schema.sql)（僅含本程式用到的欄位）。
+- `../SQL/mysql/employee.sql` 開頭有 `DROP DATABASE`，匯入會刪除既有的 `BTMS` 資料庫。
+
+## 啟動
+
+需要 Go 1.27 以上。將 `.env.example` 複製成 `.env` 並填入設定，然後在本資料夾執行：
+
+```powershell
+go run .
+```
+
+編譯成執行檔：
+
+```powershell
+go build -o nfc-attendance-server.exe .
+```
+
+## 環境變數
+
+程式會讀取工作目錄下的 `.env`；同名的系統環境變數優先。`.env` 含有密碼與金鑰，已列入 `.gitignore`，也不會放進 Docker 映像。
+
+| 變數 | 預設值 | 說明 |
+| --- | --- | --- |
+| `API_KEY` | 無，必填 | API 金鑰，至少 16 個字元 |
+| `LISTEN_ADDR` | `:8080` | 監聽位址。在 IIS 下會忽略，改用 IIS 指派的埠並只接受本機連線 |
+| `BASE_PATH` | `/api` | 路徑前綴；代理會移除前綴時設為 `/` |
+| `TIMEZONE` | `Asia/Taipei` | 資料庫時間欄位所使用的時區 |
+| `DB_CONNECTION_NAME` | 空白 | 要使用的連線字串名稱 |
+| `ConnectionStrings__<名稱>` | 無 | 連線字串 |
+| `ConnectionStrings__<名稱>_ProviderName` | `DB_DRIVER` 的值 | 該連線的資料庫類型 |
+| `DB_DRIVER` | 無 | 資料庫類型：`mysql`、`mariadb` 或 `sqlsrv`（`mssql`、`sqlserver` 同義） |
+
+以下只在 `DB_CONNECTION_NAME` 空白時使用：
+
+| 變數 | 預設值 | 說明 |
+| --- | --- | --- |
+| `DB_HOST` | `127.0.0.1` | 資料庫主機 |
+| `DB_PORT` | `3306` 或 `1433` | 依資料庫類型決定 |
+| `DB_NAME` | `BTMS` | 資料庫名稱 |
+| `DB_USER`、`DB_PASSWORD` | 無 | 帳號與密碼，帳號必填 |
+| `DB_TLS` | `false` | MySQL/MariaDB 加密：`false`、`true`、`skip-verify`、`preferred` |
+| `DB_ENCRYPT` | `true` | SQL Server 加密 |
+| `DB_TRUST_SERVER_CERTIFICATE` | `false` | SQL Server 使用自簽憑證時設為 `true` |
+
+### 選擇資料庫
+
+可同時寫好多組連線字串，再用 `DB_CONNECTION_NAME` 指定要用哪一組。切換資料庫只需改這一行並重新啟動：
+
+```ini
+DB_CONNECTION_NAME=BtmsSqlSrv
+
+ConnectionStrings__BtmsSqlSrv=Server=127.0.0.1,1433;Database=BTMS;User Id=帳號;Password=密碼;Encrypt=True;TrustServerCertificate=True
+ConnectionStrings__BtmsSqlSrv_ProviderName=sqlsrv
+
+ConnectionStrings__BtmsMySql=Server=127.0.0.1;Port=3306;Database=BTMS;User=帳號;Password=密碼;SslMode=Preferred
+ConnectionStrings__BtmsMySql_ProviderName=mariadb
+```
+
+- 名稱可自訂，不分大小寫。變數命名與 .NET 的 `ConnectionStrings` 相同，內容也使用 .NET 格式。
+- 密碼含有分號時，用雙引號包住：`Password="a;b"`。
+- 指定的名稱沒有對應的連線字串時，程式會拒絕啟動，不會改連其他資料庫。
+
+確認目前連到哪個資料庫：
+
+- 啟動紀錄會列出 `connection_name`、`driver`、`database` 與 `version`。
+- `GET /api/v1/connection` 會向資料庫查詢後回傳：
+
+```json
+{"connection_name": "BtmsSqlSrv", "driver": "sqlsrv", "database": "BTMS", "version": "16.0.4250.1"}
+```
+
+## 部署
+
+### IIS 的 /api
+
+伺服器需安裝 ASP.NET Core Hosting Bundle（提供 `AspNetCoreModuleV2`，執行 ASP.NET Core 網站的主機通常已安裝），不需安裝 Go。
+
+1. 建立資料夾，放入 `nfc-attendance-server.exe`、`.env` 與 [`deploy/web.config`](deploy/web.config)。
+2. 在 IIS 管理員的員工管理系統網站上選「新增應用程式」，別名填 `api`，路徑選上述資料夾，並指定**獨立的應用程式集區**。
+3. 確認集區帳號（`IIS AppPool\集區名稱`）能讀取及執行該資料夾，並移除其他一般使用者對 `.env` 的讀取權限。
+4. 開啟 `https://你的網站/api/healthz`，應看到 `{"status":"ok"}`。
+
+注意：`/api` 應用程式會接管該網站所有 `/api` 開頭的網址。如果員工管理系統本身已有 `/api/...`，請將別名改成其他名稱，例如 `nfc-api`，並設定 `BASE_PATH=/nfc-api`。
+
+修改 `.env` 後需回收應用程式集區。啟動失敗時，將 `web.config` 的 `stdoutLogEnabled` 改為 `true` 並建立可寫入的 `logs` 資料夾，即可查看原因。
+
+### Docker
+
+```powershell
+docker build -t nfc-attendance-server .
+```
+
+```powershell
+docker run -d --name nfc-attendance-server --restart unless-stopped -p 8080:8080 --env-file .env nfc-attendance-server
+```
+
+容器內的 `127.0.0.1` 是容器自己，連線字串的 `Server` 要填資料庫主機的 IP 或名稱。`.env` 的值不可加引號包住整個值，否則 Docker 會把引號當成內容。
+
+### Kubernetes
+
+設定放在 Secret，從 `.env` 建立：
+
+```powershell
+kubectl create secret generic nfc-attendance-server --from-env-file=.env
+```
+
+將 [`deploy/k8s.yaml`](deploy/k8s.yaml) 的 `image` 換成自己的映像位置後套用：
+
+```powershell
+kubectl apply -f deploy/k8s.yaml
+```
+
+範例包含 Deployment、Service 與 `/api` 的 Ingress，Ingress 的網域、TLS 與 `ingressClassName` 請依叢集補上。容器探針使用不帶前綴的 `/healthz`。
+
+### nginx 反向代理
+
+將 [`deploy/nginx.conf`](deploy/nginx.conf) 的 `location /api/` 放進 `server` 區塊。`BASE_PATH` 必須與 `proxy_pass` 的寫法一致：
+
+| `proxy_pass` | 服務收到的路徑 | `BASE_PATH` |
+| --- | --- | --- |
+| `http://127.0.0.1:8080` | `/api/v1/...` | `/api`（預設） |
+| `http://127.0.0.1:8080/` | `/v1/...` | `/` |
+
+## 權限與安全
+
+資料庫帳號只需要 `employees` 的 SELECT、UPDATE，以及 `attendance_records` 的 SELECT、INSERT、UPDATE、DELETE 權限。
+
+服務本身是 HTTP，沒有加密。若要跨越不可信任的網路，請由 IIS、nginx 或 Ingress 提供 HTTPS。
+
+## API
+
+以下路徑以 `BASE_PATH=/api` 為例。除了 `healthz`，所有請求都必須帶 `X-API-Key` 標頭。內容為 JSON；錯誤回應為 `{"error":"說明"}`。
+
+| 方法與路徑 | 說明 |
+| --- | --- |
+| `GET /api/healthz`、`GET /healthz` | 檢查服務與資料庫連線 |
+| `GET /api/v1/connection` | 查詢目前連到哪個資料庫 |
+| `PUT /api/v1/employees/{員工編號}/card` | 登記或更換卡號 |
+| `GET /api/v1/employees/{員工編號}/card` | 查詢員工目前的卡號 |
+| `DELETE /api/v1/employees/{員工編號}/card` | 解除卡號 |
+| `GET /api/v1/cards/{卡號}` | 以卡號查詢員工 |
+| `POST /api/v1/attendance` | 新增打卡紀錄 |
+| `GET /api/v1/attendance` | 查詢打卡紀錄 |
+| `GET /api/v1/attendance/{紀錄編號}` | 查詢單筆 |
+| `PATCH /api/v1/attendance/{紀錄編號}` | 修改員工或打卡時間 |
+| `DELETE /api/v1/attendance/{紀錄編號}` | 永久刪除 |
+
+| 狀態碼 | 意義 |
+| --- | --- |
+| 400 | 參數或 JSON 格式錯誤 |
+| 401 | API 金鑰錯誤 |
+| 404 | 找不到員工、卡片或紀錄 |
+| 409 | 卡片已屬於其他員工，或員工已停用 |
+
+### 登記卡號
+
+```
+PUT /api/v1/employees/A001/card
+{"card_number": "74-10-37-94"}
+```
+
+- 卡號存成大寫並保留分隔符號。
+- 比對時忽略 `-`、`:` 與空白，所以 `74-10-37-94` 與 `74103794` 是同一張卡。
+- 欄位上限 20 個字元，剛好容納含分隔符號的 7 bytes UID；10 bytes UID 必須去掉分隔符號再送。
+- 卡片已屬於他人時回傳 409，須先解除原本的登記。
+- 登記與解除時，`updated_by` 會寫入 `nfc-api`。
+
+### 新增打卡紀錄
+
+`card_number` 與 `employee_no` 必須擇一：
+
+```
+POST /api/v1/attendance
+{"card_number": "74-10-37-94"}
+```
+
+```
+POST /api/v1/attendance
+{"employee_no": "A001", "punch_time": "2026-03-01 08:30:00"}
+```
+
+- 用 `card_number` 是刷卡，停用的員工會被拒絕。
+- 用 `employee_no` 是補打卡，紀錄的卡號為 `null`，停用的員工也能補登。
+- `punch_time` 可省略，預設為伺服器現在時間。沒有時區的時間以 `TIMEZONE` 解讀。
+
+### 查詢打卡紀錄
+
+```
+GET /api/v1/attendance?employee_no=A001&from=2026-03-01&to=2026-03-31&limit=50&offset=0
+```
+
+參數都可省略，另可用 `card_number` 篩選。`from` 與 `to` 只給日期時包含當天整天；`to` 帶時間時不包含該時刻。結果由新到舊排列，`limit` 預設 50、上限 500。
+
+### 修改打卡紀錄
+
+`employee_no` 與 `punch_time` 至少提供一項。更換員工時姓名會一併更新，卡號保留原本刷卡的紀錄。
+
+```
+PATCH /api/v1/attendance/123
+{"punch_time": "2026-03-01T08:25:00+08:00"}
+```
+
+### PowerShell 範例
+
+```powershell
+$api = @{ Headers = @{ "X-API-Key" = "你的金鑰" }; ContentType = "application/json" }
+Invoke-RestMethod http://localhost:8080/api/v1/employees/A001/card -Method Put -Body '{"card_number":"74-10-37-94"}' @api
+Invoke-RestMethod http://localhost:8080/api/v1/attendance -Method Post -Body '{"card_number":"74-10-37-94"}' @api
+```
+
+## 測試
+
+```powershell
+go test ./...
+```
+
+未設定連線時會略過資料庫測試。設定 `TEST_MYSQL_DSN`（如 `root:密碼@tcp(127.0.0.1:3306)/`）或 `TEST_MSSQL_DSN`（如 `sqlserver://sa:密碼@127.0.0.1:1433`）後，測試會建立名為 `nfc_test_*` 的暫時資料庫並在結束時刪除，帳號需要建立資料庫的權限。
