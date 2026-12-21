@@ -1,5 +1,5 @@
 # Public USB Factory build for v1.3.34, ESP32-C3 SuperMini wiring. No private secrets.yaml is needed.
-# AP: NFC-Clock-Fallback / change-me-1234
+# AP: <device_name>-Fallback (default nfc-attendance-clock-Fallback) / change-me-1234
 # Initial admin login: admin / change-me-1334; change it after setup.
 substitutions:
   device_name: nfc-attendance-clock
@@ -50,7 +50,9 @@ wifi:
   id: wifi_component
   # No router credentials are embedded. Configure Wi-Fi through the captive portal.
   reboot_timeout: 0s
-  ap: {ssid: "NFC-Clock-Fallback", password: "change-me-1234"}
+  # Fallback hotspot follows device_name so several clocks on one site stay distinct.
+  # SSID max 32 chars, so keep device_name to 23 characters or fewer.
+  ap: {ssid: "${device_name}-Fallback", password: "change-me-1234"}
   on_connect:
     then:
       - script.stop: no_wifi_blink
@@ -121,36 +123,26 @@ spi:
 
 output:
   - platform: gpio
-    pin: GPIO3
+    # Active buzzer module, low-level trigger: it sounds while GPIO3 is LOW,
+    # so the output is inverted (off = HIGH). For a high-level trigger
+    # module, set inverted: false.
+    pin:
+      number: GPIO3
+      inverted: true
     id: buzzer_output
-  # SuperMini build without a WS2812: attendance_web still requires a status
-  # light, so it drives this virtual RGB light whose outputs touch no GPIO.
-  # Mode changes are confirmed with the buzzer instead (see mode_watch below).
-  - platform: template
-    id: virtual_red
-    type: float
-    write_action:
-      - lambda: (void) state;
-  - platform: template
-    id: virtual_green
-    type: float
-    write_action:
-      - lambda: (void) state;
-  - platform: template
-    id: virtual_blue
-    type: float
-    write_action:
-      - lambda: (void) state;
-
 light:
-  - platform: rgb
+  # Round WS2812B module (12.5 mm): DI -> GPIO20, VCC -> 5V, GND -> GND.
+  # GPIO20 is free because logs use USB Serial/JTAG. Mode changes are still
+  # confirmed with the buzzer as well (see mode_watch below).
+  - platform: esp32_rmt_led_strip
     id: status_rgb
     name: "狀態燈 STATUS_RGB"
     internal: true
     restore_mode: ALWAYS_OFF
-    red: virtual_red
-    green: virtual_green
-    blue: virtual_blue
+    pin: GPIO20
+    num_leds: 1
+    rgb_order: GRB
+    chipset: WS2812
 
 attendance_web:
   id: attendance
@@ -172,7 +164,7 @@ globals:
     type: bool
     restore_value: no
     initial_value: "false"
-  # Mode-change buzzer confirmation (replaces the WS2812 mode colours).
+  # Mode-change buzzer confirmation (in addition to the WS2812B mode colours).
   - id: last_mode_text
     type: std::string
     restore_value: no

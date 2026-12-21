@@ -1,0 +1,64 @@
+# 先建立設定（.env 的值不可用引號整個包住）：
+#   kubectl create secret generic nfc-attendance-server --from-env-file=.env
+# 再將 image 換成自己的映像位置。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nfc-attendance-server
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: nfc-attendance-server }
+  template:
+    metadata:
+      labels: { app: nfc-attendance-server }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: server
+          image: nfc-attendance-server:latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef: { name: nfc-attendance-server }
+          env:
+            - { name: LISTEN_ADDR, value: ":8080" }
+          ports:
+            - { name: http, containerPort: 8080 }
+          # /healthz 會檢查資料庫，只用於 readiness：資料庫中斷時停止導流，但不重啟容器
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: http }
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nfc-attendance-server
+spec:
+  selector: { app: nfc-attendance-server }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nfc-attendance-server
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: nfc-attendance-server
+                port: { name: http }

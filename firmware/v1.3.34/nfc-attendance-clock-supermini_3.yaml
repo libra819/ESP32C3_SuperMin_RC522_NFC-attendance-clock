@@ -1,0 +1,16 @@
+# 打卡鐘 3 號機：http://nfc-attendance-clock-3.local/attendance
+# 這裡只設定本機名稱與排程，其餘設定都引用 nfc-attendance-clock-supermini.yaml。
+# 硬體（含 GPIO20 圓形 WS2812B 狀態燈、GPIO3 蜂鳴器）同主檔，改主檔四台會一起更新。
+substitutions:
+  device_name: nfc-attendance-clock-3
+  friendly_name: NFC 打卡鐘 3
+
+packages:
+  base: !include nfc-attendance-clock-supermini.yaml
+
+# 預設排程只留上班 08:00、下班 15:00（時間沿用原檔）。
+# 要恢復加班排程時，刪除以下整段即可。
+attendance_web:
+  default_schedule:
+    overtime_in: !remove
+    overtime_out: !remove

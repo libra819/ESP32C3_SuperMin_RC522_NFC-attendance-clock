@@ -1,0 +1,474 @@
+# Public USB Factory build for v2.0.1, ESP32-C3 SuperMini wiring. No private secrets.yaml is needed.
+# AP: <device_name>-Fallback (default nfc-attendance-clock-Fallback) / change-me-1234
+# Initial admin login: admin / change-me-1334; change it after setup.
+substitutions:
+  device_name: nfc-attendance-clock
+  friendly_name: NFC 打卡鐘
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  project:
+    name: shihkefa.nfc_attendance_clock
+    version: "2.0.1"
+  on_boot:
+    # Read DS3231 after I2C/RTC setup but before waiting for Internet time.
+    - priority: 500
+      then:
+        - ds1307.read_time:
+            id: hardware_rtc
+    - priority: -100
+      then:
+        - if:
+            condition:
+              wifi.connected:
+            then:
+              - lambda: id(attendance).refresh_status_light();
+            else:
+              - script.execute: no_wifi_blink
+
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: esp32c3
+  partitions: attendance_partitions.csv
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: {type: local, path: components}
+    components: [attendance_web]
+
+logger:
+  # ESP32-C3 SuperMini has no CH340: flashing and logs use the native USB
+  # Serial/JTAG on GPIO18/19, so those pins must never be used for I2C here.
+  hardware_uart: USB_SERIAL_JTAG
+api:
+  reboot_timeout: 0s
+ota:
+  - platform: esphome
+wifi:
+  id: wifi_component
+  # No router credentials are embedded. Configure Wi-Fi through the captive portal.
+  reboot_timeout: 0s
+  # Fallback hotspot follows device_name so several clocks on one site stay distinct.
+  # SSID max 32 chars, so keep device_name to 23 characters or fewer.
+  ap: {ssid: "${device_name}-Fallback", password: "change-me-1234"}
+  on_connect:
+    then:
+      - script.stop: no_wifi_blink
+      - lambda: id(attendance).refresh_status_light();
+      - script.execute: fast_sntp_sync
+  on_disconnect:
+    then:
+      - script.execute: no_wifi_blink
+captive_portal:
+
+mdns:
+  disabled: false
+
+web_server:
+  port: 80
+  version: 3
+  auth:
+    username: admin
+    password: "change-me-1334"
+
+i2c:
+  # SuperMini: GPIO8/GPIO9 are strapping pins that must be high at boot;
+  # the DS3231 module pull-ups keep them high. GPIO8 also drives the onboard
+  # blue LED, which may flicker briefly while the DS3231 is being read.
+  sda: GPIO8
+  scl: GPIO9
+  scan: true
+  frequency: 100kHz
+
+time:
+  # ESPHome's DS1307 driver is register-compatible with the DS3231 clock module.
+  # It is read explicitly at boot; repeated reads are unnecessary.
+  - platform: ds1307
+    id: hardware_rtc
+    timezone: Asia/Taipei
+    update_interval: never
+
+  - platform: sntp
+    id: network_time
+    timezone: Asia/Taipei
+    # ESPHome accepts at most three NTP servers. Use the China pool first, then
+    # Taiwan and Singapore regional pools as nearby fallback sources.
+    servers:
+      - 0.cn.pool.ntp.org
+      - 0.tw.pool.ntp.org
+      - 0.sg.pool.ntp.org
+    # Wi-Fi connection triggers an immediate synchronization below. Once time
+    # is valid, an hourly correction is sufficient and avoids excessive events.
+    update_interval: 1h
+    on_time_sync:
+      then:
+        - if:
+            condition:
+              lambda: return id(attendance).network_time_write_allowed();
+            then:
+              - lambda: id(attendance).mark_network_time_synced("SNTP 網路校時");
+              - if:
+                  condition:
+                    lambda: return id(attendance).hardware_rtc_is_connected();
+                  then:
+                    - ds1307.write_time:
+                        id: hardware_rtc
+
+spi:
+  clk_pin: GPIO4
+  miso_pin: GPIO5
+  mosi_pin: GPIO6
+
+output:
+  - platform: gpio
+    # Active buzzer module, low-level trigger: it sounds while GPIO3 is LOW,
+    # so the output is inverted (off = HIGH). For a high-level trigger
+    # module, set inverted: false.
+    pin:
+      number: GPIO3
+      inverted: true
+    id: buzzer_output
+light:
+  # Round WS2812B module (12.5 mm): DI -> GPIO20, VCC -> 5V, GND -> GND.
+  # GPIO20 is free because logs use USB Serial/JTAG. Mode changes are still
+  # confirmed with the buzzer as well (see mode_watch below).
+  - platform: esp32_rmt_led_strip
+    id: status_rgb
+    name: "狀態燈 STATUS_RGB"
+    internal: true
+    restore_mode: ALWAYS_OFF
+    pin: GPIO20
+    num_leds: 1
+    rgb_order: GRB
+    chipset: WS2812
+
+attendance_web:
+  id: attendance
+  time_id: network_time
+  hardware_rtc_id: hardware_rtc
+  status_light_id: status_rgb
+  wifi_id: wifi_component
+  admin_password: "change-me-1334"
+  # 出廠預設排程：網頁「系統設定 → 自動模式切換」尚未儲存過時使用。
+  # 列出的模式會啟用；時間務必加引號。網頁儲存後以網頁設定為準。
+  default_schedule:
+    clock_in: "08:00"
+    clock_out: "15:00"
+    overtime_in: "18:00"
+    overtime_out: "02:00"
+
+globals:
+  # Mode-change buzzer confirmation (in addition to the WS2812B mode colours).
+  - id: last_mode_text
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+  - id: mode_watch_ready
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  - id: force_mode_beep
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+script:
+  # ESP-IDF starts SNTP before Wi-Fi is ready. Restarting it as soon as Wi-Fi
+  # receives an IP sends the first request immediately. If no valid time is
+  # received, retry at 10 and 30 seconds; successful syncs skip later retries.
+  - id: fast_sntp_sync
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: return id(attendance).network_time_write_allowed();
+          then:
+            - lambda: id(attendance).restart_network_time_sync();
+            - delay: 10s
+            - if:
+                condition:
+                  lambda: return !id(network_time).now().is_valid();
+                then:
+                  - lambda: id(attendance).restart_network_time_sync();
+            - delay: 20s
+            - if:
+                condition:
+                  lambda: return !id(network_time).now().is_valid();
+                then:
+                  - lambda: id(attendance).restart_network_time_sync();
+
+  - id: no_wifi_blink
+    mode: restart
+    then:
+      - while:
+          condition:
+            not:
+              wifi.connected:
+          then:
+            - light.turn_on:
+                id: status_rgb
+                brightness: 65%
+                red: 100%
+                green: 45%
+                blue: 0%
+                transition_length: 0s
+            - delay: 500ms
+            - light.turn_off:
+                id: status_rgb
+                transition_length: 0s
+            - delay: 500ms
+
+  - id: set_clock_in_mode
+    mode: restart
+    then:
+      - lambda: id(attendance).select_action(true);
+      - lambda: id(force_mode_beep) = true;
+
+  - id: set_clock_out_mode
+    mode: restart
+    then:
+      - lambda: id(attendance).select_action(false);
+      - lambda: id(force_mode_beep) = true;
+
+  - id: set_overtime_in_mode
+    mode: restart
+    then:
+      - lambda: id(attendance).select_overtime_action(true);
+      - lambda: id(force_mode_beep) = true;
+
+  - id: set_overtime_out_mode
+    mode: restart
+    then:
+      - lambda: id(attendance).select_overtime_action(false);
+      - lambda: id(force_mode_beep) = true;
+
+  - id: beep_once
+    mode: restart
+    then:
+      - output.turn_on: buzzer_output
+      - delay: 150ms
+      - output.turn_off: buzzer_output
+
+  - id: beep_twice
+    mode: restart
+    then:
+      - repeat:
+          count: 2
+          then:
+            - output.turn_on: buzzer_output
+            - delay: 150ms
+            - output.turn_off: buzzer_output
+            - delay: 150ms
+
+  - id: beep_three_times
+    mode: restart
+    then:
+      - repeat:
+          count: 3
+          then:
+            - output.turn_on: buzzer_output
+            - delay: 100ms
+            - output.turn_off: buzzer_output
+            - delay: 100ms
+
+  # Long beeps (300 ms) so they cannot be mistaken for the short three-beep
+  # failure signal. Count follows the button order: 1 上班, 2 下班,
+  # 3 加班上班, 4 加班下班.
+  - id: beep_mode
+    mode: restart
+    parameters:
+      count: int
+    then:
+      - repeat:
+          count: !lambda return count;
+          then:
+            - output.turn_on: buzzer_output
+            - delay: 300ms
+            - output.turn_off: buzzer_output
+            - delay: 200ms
+
+interval:
+  # Reports each card once its outcome is known: one beep for success, two for a
+  # punch the server already has within 8 hours, three for a failure.
+  - interval: 50ms
+    then:
+      - lambda: |-
+          switch (id(attendance).take_feedback()) {
+            case 1: id(beep_once).execute(); break;
+            case 2: id(beep_twice).execute(); break;
+            case 3: id(beep_three_times).execute(); break;
+            default: break;
+          }
+  # Watches the current mode so every change is announced, whether it came
+  # from a physical button, the web page, Home Assistant or the schedule.
+  # Pressing the button of the already-active mode also beeps (force flag).
+  # The mode found at boot is recorded silently.
+  - interval: 100ms
+    then:
+      - lambda: |-
+          const std::string mode = id(attendance).attendance_mode_text();
+          const bool changed = mode != id(last_mode_text);
+          const bool announce = id(force_mode_beep) || (changed && id(mode_watch_ready));
+          id(last_mode_text) = mode;
+          id(mode_watch_ready) = true;
+          id(force_mode_beep) = false;
+          if (!announce)
+            return;
+          int count = 0;
+          if (mode == "上班")
+            count = 1;
+          else if (mode == "下班")
+            count = 2;
+          else if (mode == "加班上班")
+            count = 3;
+          else if (mode == "加班下班")
+            count = 4;
+          if (count > 0)
+            id(beep_mode).execute(count);
+
+rc522_spi:
+  cs_pin: GPIO7
+  # GPIO10 is used by the overtime clock-out button. Connect the RC522 RST pin
+  # directly to 3.3V; ESPHome supports operating this reader without reset_pin.
+  on_tag:
+    then:
+      - lambda: id(attendance).process_tag(x);
+
+binary_sensor:
+  - platform: gpio
+    id: clock_in_button
+    name: "上班按鍵 IN"
+    pin: {number: GPIO0, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on: 30ms}]
+    on_press:
+      - script.execute: set_clock_in_mode
+  - platform: gpio
+    id: clock_out_button
+    name: "下班按鍵 OUT"
+    pin: {number: GPIO1, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on: 30ms}]
+    on_press:
+      - script.execute: set_clock_out_mode
+  - platform: gpio
+    id: overtime_in_button
+    name: "加班上班按鍵 OT_IN"
+    pin: {number: GPIO2, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on: 30ms}]
+    on_press:
+      - script.execute: set_overtime_in_mode
+  - platform: gpio
+    id: overtime_out_button
+    name: "加班下班按鍵 OT_OUT"
+    pin: {number: GPIO10, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on: 30ms}]
+    on_press:
+      - script.execute: set_overtime_out_mode
+  - platform: template
+    name: "打卡鐘時間有效 TIME_VALID"
+    id: attendance_time_valid
+    entity_category: diagnostic
+    lambda: return id(attendance).time_is_valid();
+  - platform: template
+    name: "DS3231連線 RTC_CONNECTED"
+    id: attendance_rtc_connected
+    device_class: connectivity
+    entity_category: diagnostic
+    lambda: return id(attendance).hardware_rtc_is_connected();
+  - platform: template
+    name: "打卡鐘網路 ONLINE"
+    id: attendance_network_connected
+    device_class: connectivity
+    entity_category: diagnostic
+    lambda: return id(attendance).network_is_connected();
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: "設備IP位址 IP_ADDRESS"
+  - platform: template
+    name: "最後校時時間 LAST_SYNC"
+    id: attendance_last_sync
+    icon: mdi:clock-check-outline
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: return {id(attendance).last_sync_time_text()};
+  - platform: template
+    name: "目前校時來源 TIME_SOURCE"
+    id: attendance_time_source
+    icon: mdi:clock-sync-outline
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: return {id(attendance).time_source_text()};
+  - platform: template
+    name: "最後刷卡資訊 LAST_CARD"
+    id: attendance_last_card
+    icon: mdi:card-account-details-outline
+    update_interval: 1s
+    lambda: return {id(attendance).last_card_info_text()};
+  - platform: template
+    name: "最後刷卡員工 LAST_CARD_EMPLOYEE"
+    id: attendance_last_card_employee
+    icon: mdi:account-clock-outline
+    update_interval: 1s
+    lambda: return {id(attendance).last_card_employee_text()};
+  - platform: template
+    name: "最後刷卡卡號 LAST_CARD_UID"
+    id: attendance_last_card_uid
+    icon: mdi:card-bulleted-outline
+    update_interval: 1s
+    lambda: return {id(attendance).last_card_uid_text()};
+  - platform: template
+    name: "後端連線狀態 BACKEND"
+    id: attendance_backend_status
+    icon: mdi:server-network
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: return {id(attendance).backend_status_text()};
+  - platform: template
+    name: "最後刷卡結果 LAST_CARD_RESULT"
+    id: attendance_last_card_result
+    icon: mdi:clipboard-check-outline
+    update_interval: 1s
+    lambda: return {id(attendance).last_card_result_text()};
+
+select:
+  - platform: template
+    name: "打卡模式 ATTENDANCE_MODE"
+    id: attendance_mode_select
+    icon: mdi:briefcase-clock-outline
+    options:
+      - "上班"
+      - "下班"
+      - "加班上班"
+      - "加班下班"
+    update_interval: 1s
+    lambda: |-
+      const std::string mode = id(attendance).attendance_mode_text();
+      if (mode == "未設定")
+        return {};
+      return {mode};
+    set_action:
+      - lambda: |-
+          if (x == "上班")
+            id(attendance).select_action(true);
+          else if (x == "下班")
+            id(attendance).select_action(false);
+          else if (x == "加班上班")
+            id(attendance).select_overtime_action(true);
+          else if (x == "加班下班")
+            id(attendance).select_overtime_action(false);
+
+button:
+  - platform: template
+    name: "立即同步時間 SYNC_NOW"
+    id: attendance_sync_now
+    icon: mdi:clock-sync
+    entity_category: config
+    on_press:
+      - script.execute: fast_sntp_sync
+sensor:
+  - platform: wifi_signal
+    name: "WiFi訊號 WIFI_SIGNAL"
+    update_interval: 60s

@@ -1,0 +1,4 @@
+.env
+*.exe
+/nfc-attendance-server
+/publish/
