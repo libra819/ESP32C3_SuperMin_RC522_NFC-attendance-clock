@@ -102,6 +102,19 @@ time:
     # Wi-Fi connection triggers an immediate synchronization below. Once time
     # is valid, an hourly correction is sufficient and avoids excessive events.
     update_interval: 1h
+    # 每天 03:00（台北時間）自動重啟，要改時間請調整 hours／minutes。
+    # 開機未滿 10 分鐘時略過，避免校時讓時間往回跳而連續重啟。
+    on_time:
+      - seconds: 0
+        minutes: 0
+        hours: 3
+        then:
+          - if:
+              condition:
+                lambda: return millis() > 10 * 60 * 1000;
+              then:
+                - logger.log: "每日定時重啟"
+                - lambda: App.safe_reboot();
     on_time_sync:
       then:
         - if:
