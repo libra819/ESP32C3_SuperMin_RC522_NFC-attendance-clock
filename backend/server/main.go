@@ -40,7 +40,7 @@ func run() error {
 	}
 	defer db.Close()
 
-	st := &store{db: db, d: cfg.Connection.Dialect, loc: cfg.Location, name: cfg.Connection.Name}
+	st := &store{db: db, d: cfg.Connection.Dialect, loc: cfg.Location, name: cfg.Connection.Name, duplicateWindow: cfg.DuplicateWindow}
 	info, err := st.connectionInfo(startup)
 	if err != nil {
 		return err
@@ -57,7 +57,7 @@ func run() error {
 	}
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
-	slog.Info("伺服器已啟動", "addr", cfg.ListenAddr, "base_path", cfg.BasePath+"/", "timezone", cfg.Location.String())
+	slog.Info("伺服器已啟動", "addr", cfg.ListenAddr, "base_path", cfg.BasePath+"/", "timezone", cfg.Location.String(), "duplicate_window", cfg.DuplicateWindow.String())
 
 	select {
 	case err := <-failed:

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -49,15 +50,16 @@ var punchStatuses = map[string]string{
 	"overtime_out": "加班下班",
 }
 
-// duplicateWindow 內同一員工、同一狀態只記錄一次。
-const duplicateWindow = 8 * time.Hour
-
 // alreadyPunchedError 帶有先前那筆紀錄，供 API 回報。
-type alreadyPunchedError struct{ record attendanceRecord }
+type alreadyPunchedError struct {
+	record attendanceRecord
+	window time.Duration
+}
 
 func (e *alreadyPunchedError) Error() string {
-	return fmt.Sprintf("%s已於 %s 打過%s卡，8 小時內不重複記錄",
-		e.record.EmployeeName, e.record.PunchTime.Format(time.DateTime), *e.record.StatusName)
+	return fmt.Sprintf("%s已於 %s 打過%s卡，%s 小時內不重複記錄",
+		e.record.EmployeeName, e.record.PunchTime.Format(time.DateTime), *e.record.StatusName,
+		strconv.FormatFloat(e.window.Hours(), 'f', -1, 32))
 }
 
 type recordFilter struct {
@@ -74,6 +76,8 @@ type store struct {
 	d    *dialect
 	loc  *time.Location
 	name string // 連線字串名稱
+	// duplicateWindow 內同一員工、同一狀態只記錄一次
+	duplicateWindow time.Duration
 }
 
 type connectionInfo struct {
@@ -329,7 +333,7 @@ func (s *store) listRecords(ctx context.Context, f recordFilter) ([]attendanceRe
 
 // createRecord 以卡號（刷卡）或員工編號（補打卡）新增紀錄，兩者擇一。
 // 補打卡沒有實體刷卡，因此 card_number 保留 NULL。
-// 打卡時間往前 8 小時內已有相同狀態的紀錄時不新增，回傳 *alreadyPunchedError。
+// 打卡時間往前 duplicateWindow 內已有相同狀態的紀錄時不新增，回傳 *alreadyPunchedError。
 func (s *store) createRecord(ctx context.Context, card, no, status string, at time.Time) (attendanceRecord, error) {
 	var r attendanceRecord
 	var usedCard any
@@ -370,7 +374,7 @@ func (s *store) createRecord(ctx context.Context, card, no, status string, at ti
 
 func (s *store) checkDuplicate(ctx context.Context, tx *sql.Tx, no, status string, at time.Time) error {
 	page, pageArgs := s.d.page(1, 0)
-	args := append([]any{no, status, s.toDB(at.Add(-duplicateWindow)), s.toDB(at)}, pageArgs...)
+	args := append([]any{no, status, s.toDB(at.Add(-s.duplicateWindow)), s.toDB(at)}, pageArgs...)
 	previous, err := s.scanRecord(tx.QueryRowContext(ctx, s.d.sql(recordColumns+
 		` WHERE {employee_no} = ? AND {status} = ? AND {punch_time} > ? AND {punch_time} <= ?`+
 		` ORDER BY {punch_time} DESC, {record_id} DESC`+page), args...).Scan)
@@ -380,7 +384,7 @@ func (s *store) checkDuplicate(ctx context.Context, tx *sql.Tx, no, status strin
 	if err != nil {
 		return err
 	}
-	return &alreadyPunchedError{previous}
+	return &alreadyPunchedError{previous, s.duplicateWindow}
 }
 
 // updateRecord 修改員工、狀態或打卡時間，不做重複檢查；nil 表示不變。換員工時一併更新姓名快照。

@@ -33,6 +33,7 @@ go build -o nfc-attendance-server.exe .
 | `LISTEN_ADDR` | `:8080` | 監聽位址。在 IIS 下會忽略，改用 IIS 指派的埠並只接受本機連線 |
 | `BASE_PATH` | `/api` | 路徑前綴；代理會移除前綴時設為 `/` |
 | `TIMEZONE` | `Asia/Taipei` | 資料庫時間欄位所使用的時區 |
+| `DUPLICATE_HOURS` | `0.5` | 幾小時內重複打相同狀態的卡不再記錄。可用小數，`0.5` 代表 30 分鐘；必須大於 0、最多 24，否則程式會拒絕啟動 |
 | `DB_CONNECTION_NAME` | 空白 | 要使用的連線字串名稱 |
 | `ConnectionStrings__<名稱>` | 無 | 連線字串 |
 | `ConnectionStrings__<名稱>_ProviderName` | `DB_DRIVER` 的值 | 該連線的資料庫類型 |
@@ -159,7 +160,7 @@ kubectl apply -f deploy/k8s.yaml
 | 400 | 參數或 JSON 格式錯誤 |
 | 401 | API 金鑰錯誤 |
 | 404 | 找不到員工、卡片或紀錄 |
-| 409 | 卡片已屬於其他員工、員工已停用，或 8 小時內已打過相同狀態的卡 |
+| 409 | 卡片已屬於其他員工、員工已停用，或 `DUPLICATE_HOURS`（預設 0.5 小時）內已打過相同狀態的卡 |
 
 ### 取得所有員工
 
@@ -224,18 +225,18 @@ POST /api/v1/attendance
 - 用 `employee_no` 是補打卡，紀錄的卡號為 `null`，停用的員工也能補登。
 - `punch_time` 可省略，預設為伺服器現在時間。沒有時區的時間以 `TIMEZONE` 解讀。
 
-同一位員工在打卡時間往前 8 小時內已有相同狀態的紀錄時，不會新增，並回傳 409 與先前那筆紀錄：
+同一位員工在打卡時間往前 `DUPLICATE_HOURS`（預設 0.5 小時）內已有相同狀態的紀錄時，不會新增，並回傳 409 與先前那筆紀錄：
 
 ```json
 {
   "code": "already_punched",
-  "error": "王小明已於 2026-03-01 08:30:00 打過上班卡，8 小時內不重複記錄",
+  "error": "王小明已於 2026-03-01 08:30:00 打過上班卡，0.5 小時內不重複記錄",
   "record": {"record_id": 123, "employee_no": "A001", "status": "in", "status_name": "上班", "punch_time": "2026-03-01T08:30:00+08:00"}
 }
 ```
 
 - `record` 的欄位與查詢單筆相同，上例有省略。其他原因的 409 沒有 `code`，可藉此區分。
-- 8 小時從 `punch_time` 往前算，補打卡也適用；滿 8 小時即可再次打卡。
+- 時數從 `punch_time` 往前算，補打卡也適用；滿設定的時數即可再次打卡。
 - 狀態為 `null` 的舊紀錄不列入檢查。
 
 ### 查詢打卡紀錄
@@ -248,7 +249,7 @@ GET /api/v1/attendance?employee_no=A001&from=2026-03-01&to=2026-03-31&limit=50&o
 
 ### 修改打卡紀錄
 
-`employee_no`、`status` 與 `punch_time` 至少提供一項。修改時不檢查 8 小時內的重複紀錄。更換員工時姓名會一併更新，卡號保留原本刷卡的紀錄。
+`employee_no`、`status` 與 `punch_time` 至少提供一項。修改時不檢查重複紀錄。更換員工時姓名會一併更新，卡號保留原本刷卡的紀錄。
 
 ```
 PATCH /api/v1/attendance/123

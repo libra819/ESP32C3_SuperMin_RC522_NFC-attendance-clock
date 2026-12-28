@@ -46,6 +46,23 @@ func testDatabase(t *testing.T, d *dialect, dsnEnv string) {
 	t.Run("取得所有員工", func(t *testing.T) { testEmployees(client{t, srv.URL}) })
 	t.Run("打卡紀錄", func(t *testing.T) { testRecords(client{t, srv.URL}) })
 	t.Run("8 小時內重複打卡", func(t *testing.T) { testDuplicates(client{t, srv.URL}) })
+	t.Run("0.5 小時內重複打卡", func(t *testing.T) {
+		half := *s
+		half.duplicateWindow = 30 * time.Minute
+		srv := httptest.NewServer(newHandler(&half, testKey, "/api"))
+		defer srv.Close()
+		c := client{t, srv.URL}
+		punch := func(code int, at string) map[string]any {
+			t.Helper()
+			return c.want(code, "POST", "/api/v1/attendance", `{"employee_no":"C4","status":"in","punch_time":"2026-05-01 `+at+`"}`)
+		}
+		punch(201, "08:00:00")
+		punch(409, "08:00:00") // 重送同一筆
+		if r := punch(409, "08:29:59"); r["error"] != "並行測試已於 2026-05-01 08:00:00 打過上班卡，0.5 小時內不重複記錄" {
+			t.Fatalf("訊息錯誤：%v", r)
+		}
+		punch(201, "08:30:00")
+	})
 	t.Run("升級前的紀錄狀態為 null", func(t *testing.T) {
 		_, err := s.db.Exec(d.sql(`INSERT INTO {attendance_records} ({employee_no}, {employee_name}, {punch_time}) VALUES ('C2', 'old', '2026-05-01T08:00:00')`))
 		if err != nil {
@@ -357,6 +374,24 @@ func TestBasePath(t *testing.T) {
 	}
 }
 
+func TestParseDuplicateHours(t *testing.T) {
+	if got, err := parseDuplicateHours(defaultDuplicateHours); err != nil || got != 30*time.Minute {
+		t.Errorf("預設值錯誤：%v %v", got, err)
+	}
+	for in, want := range map[string]time.Duration{
+		"8": 8 * time.Hour, "0.5": 30 * time.Minute, " 1.25 ": 75 * time.Minute, "24": 24 * time.Hour,
+	} {
+		if got, err := parseDuplicateHours(in); err != nil || got != want {
+			t.Errorf("parseDuplicateHours(%q) = %v %v，預期 %v", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "0", "-1", "24.1", "0,5", "abc", "NaN", "Inf", "1e-9"} {
+		if got, err := parseDuplicateHours(bad); err == nil {
+			t.Errorf("parseDuplicateHours(%q) 應該失敗，實際 %v", bad, got)
+		}
+	}
+}
+
 func TestListenAddr(t *testing.T) {
 	t.Setenv("LISTEN_ADDR", ":9000")
 	if got := listenAddr(); got != ":9000" {
@@ -492,5 +527,5 @@ func newTestStore(t *testing.T, d *dialect, dsn string) *store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &store{db: db, d: d, loc: loc, name: "Test"}
+	return &store{db: db, d: d, loc: loc, name: "Test", duplicateWindow: 8 * time.Hour}
 }

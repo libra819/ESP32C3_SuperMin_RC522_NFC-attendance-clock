@@ -803,7 +803,7 @@ void AttendanceWeb::handle_backend_response_(const BackendResponse &response) {
       const std::string label = attendance_action_label(direct_action_);
       const int slot = cache_employee_(employee_no, employee_name, uid);
       if (outcome == DUPLICATE) {
-        finish_card_(FEEDBACK_DUPLICATE, uid, employee_name, "8 小時內已打過" + label + "卡，未重複記錄");
+        finish_card_(FEEDBACK_DUPLICATE, uid, employee_name, "先前已打過" + label + "卡，未重複記錄");
         return;
       }
       const bool caught_up = backend_pending_count_() == 0;
@@ -836,7 +836,7 @@ void AttendanceWeb::handle_backend_response_(const BackendResponse &response) {
     if (outcome == ACCEPTED)
       finish_card_(FEEDBACK_SUCCESS, uid, name, result);
     else if (outcome == DUPLICATE)
-      finish_card_(FEEDBACK_DUPLICATE, uid, name, "8 小時內已打過相同類型的卡，後端未重複記錄");
+      finish_card_(FEEDBACK_DUPLICATE, uid, name, "先前已打過相同類型的卡，後端未重複記錄");
     else
       finish_card_(FEEDBACK_FAILURE, uid, name, "後端拒絕：" + problem);
   } else if (job == JOB_REGISTER) {

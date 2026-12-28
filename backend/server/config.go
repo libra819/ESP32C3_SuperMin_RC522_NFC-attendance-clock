@@ -8,13 +8,17 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
 )
 
-const minAPIKeyLength = 16
+const (
+	minAPIKeyLength       = 16
+	defaultDuplicateHours = "0.5"
+)
 
 type config struct {
 	ListenAddr string
@@ -22,6 +26,8 @@ type config struct {
 	APIKey     string
 	Connection connection
 	Location   *time.Location
+	// DuplicateWindow 內同一員工、同一狀態只記錄一次
+	DuplicateWindow time.Duration
 }
 
 // loadDotEnv 讀取 KEY=VALUE 格式的檔案；已存在的環境變數優先，檔案不存在則略過。
@@ -78,8 +84,25 @@ func loadConfig() (config, error) {
 	if cfg.Location, err = time.LoadLocation(env("TIMEZONE", "Asia/Taipei")); err != nil {
 		return cfg, fmt.Errorf("TIMEZONE 無效：%w", err)
 	}
+	if cfg.DuplicateWindow, err = parseDuplicateHours(env("DUPLICATE_HOURS", defaultDuplicateHours)); err != nil {
+		return cfg, err
+	}
 	cfg.Connection, err = loadConnection()
 	return cfg, err
+}
+
+// parseDuplicateHours 接受小數，例如 0.5 代表 30 分鐘。
+// 不可為 0：打卡鐘重送同一筆紀錄時，靠這項檢查避免重複記錄。
+func parseDuplicateHours(s string) (time.Duration, error) {
+	hours, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	window := time.Duration(0)
+	if err == nil && hours > 0 && hours <= 24 {
+		window = time.Duration(hours * float64(time.Hour))
+	}
+	if window < time.Second {
+		return 0, fmt.Errorf("DUPLICATE_HOURS 無效：%q，必須是大於 0、最多 24 的小時數，例如 0.5", s)
+	}
+	return window, nil
 }
 
 // listenAddr 在 IIS 下使用模組指派的埠，且只接受本機連線；其他環境使用 LISTEN_ADDR。
