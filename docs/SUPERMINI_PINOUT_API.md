@@ -272,9 +272,9 @@ api:
 | --- | --- |
 | `/attendance/api/status` | 裝置狀態：`current_time`、`time_valid`、`time_source`、`mode`、`network_connected`、`wifi_ssid`、`ip_address`、`hostname`（裝置名稱）、`hardware_rtc_connected`、`enrolling`、`result`、自動排程設定、容量與 `free_heap` |
 | `/attendance/api/employees` | 員工列表：`slot`、`id`（工號）、`name`、`uid`（卡號）、`active` |
-| `/attendance/api/logs` | 最近 100 筆刷卡紀錄（兩個日曆月內）：`time`、`slot`、`id`、`name`、`action` |
+| `/attendance/api/logs` | 最近 100 筆刷卡紀錄（兩個日曆月內）：`time`、`slot`、`id`、`name`、`action`。v2.0.1 可加 `?limit=10`，只取時間最近的 1～100 筆 |
 | `/attendance/api/notes` | 每日請假／備註；可加 `paged=1&offset=0&limit=50` 分頁 |
-| `/attendance/export.csv` | 兩個月內全部刷卡紀錄 CSV（時間、員工編號、姓名、狀態、備註） |
+| `/attendance/export.csv` | 兩個月內全部刷卡紀錄 CSV（時間、員工編號、姓名、狀態、備註）。v2.0.1 採分批傳送（chunked），沒有 `Content-Length`；中途中斷時連線會直接關閉，用戶端會回報下載失敗 |
 | `/attendance/export.xlsx` | Excel 匯出頁（在瀏覽器開啟後產生 XLSX） |
 
 ```powershell
@@ -320,6 +320,22 @@ curl.exe -u admin:你的密碼 -X POST -d "mode=in" http://192.168.11.54/attenda
 ```powershell
 curl.exe -u admin:你的密碼 -X POST --data-urlencode "password=你的密碼" -d "enabled=1&clock_in_enabled=1&clock_out_enabled=1&overtime_in_enabled=1&overtime_out_enabled=1&clock_in_time=08:00&clock_out_time=15:00&overtime_in_time=18:00&overtime_out_time=02:00" http://192.168.11.54/attendance/api/mode-schedule
 ```
+
+v2.0.1 的狀態 API 另有兩項：
+
+- `versions`：`epoch`、`settings`、`employees`、`notes`、`logs` 的版本號，數字與上次不同才需要重新讀取對應資料。重新開機後 `epoch` 會改變，此時所有資料都應重新讀取。
+- `?brief=1`：只回傳會變動的欄位與 `versions`，省略裝置名稱、排程、容量與後端位址等設定。不加參數時回傳完整內容。
+
+重新取得後端員工資料（v2.0.1）：`POST /attendance/api/backend-employees`，參數 `password`，回傳 `{"ok":true,"request":3}`。這只代表已開始，請再查詢狀態 API 的 `backend.employee_sync` 確認結果：
+
+| 欄位 | 說明 |
+| --- | --- |
+| `state` | `idle` 尚未開始、`running` 進行中、`done` 完成、`failed` 失敗（會自動重試） |
+| `request` | 最新一次請求的編號，`state` 屬於這一次。與 POST 回傳的編號相同且 `state` 為 `done`，即代表該次已完成；編號較大代表之後又有新的請求。重新開機後從頭編號 |
+| `received`、`total` | 已取得筆數與後端總筆數 |
+| `finished_at` | 最近一次成功的時間；時鐘尚未校時為空字串 |
+
+`backend.employees` 是同一結果的中文說明，失敗原因也在這裡。
 
 目前的排程可從 `GET /attendance/api/status` 的 `mode_schedule_enabled`、`*_schedule_enabled`、`*_time` 欄位查看。
 

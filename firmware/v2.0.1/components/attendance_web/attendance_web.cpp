@@ -8,6 +8,7 @@
 #include <ctime>
 #include <sstream>
 #include <sys/time.h>
+#include <vector>
 #include "esp_sntp.h"
 #include "esp_system.h"
 
@@ -191,6 +192,7 @@ static void format_date_value(uint32_t date, char *output, size_t output_size) {
 }
 
 void AttendanceWeb::setup() {
+  data_epoch_ = esp_random();
   load_admin_password_();
   load_mode_schedule_();
   apply_web_auth_password_();
@@ -493,6 +495,7 @@ void AttendanceWeb::loop() {
   const uint32_t now_millis = millis();
   if (import_in_progress_ && now_millis - last_import_millis_ > 1800000U) {
     import_in_progress_ = false;
+    data_epoch_++;
     import_token_ = 0;
     load_employees_();
     load_notes_();
@@ -1093,6 +1096,7 @@ bool AttendanceWeb::append_log_(uint16_t eid, uint8_t action, uint32_t uid_hash,
   write_offset_ += sizeof(record);
   if (write_offset_ + sizeof(record) > log_region_size_)
     write_offset_ = 0;
+  log_version_++;
   return true;
 }
 
@@ -1147,9 +1151,9 @@ void AttendanceWeb::handleRequest(AsyncWebServerRequest *r) {
   else if(u=="/attendance/api/delete") delete_employee_(r);
   else if(u=="/attendance/api/enroll") { int slot=atoi(param(r,"slot").c_str()); if(slot<1||slot>(int)MAX_EMPLOYEES||!employees_[slot-1].active) { send_json_(r,400,"{\"error\":\"找不到這位員工，請重新整理頁面\"}"); } else { enroll_employee_=slot-1; last_result_="請將要登記的新卡靠近感應區（七彩循環燈）"; show_enroll_color_(); send_json_(r,200,"{\"ok\":true}"); } }
   else if(u=="/attendance/api/export-page") serve_export_data_(r);
-  else if(u=="/attendance/api/logs") serve_logs_(r,false);
+  else if(u=="/attendance/api/logs") serve_logs_(r);
   else if(u=="/attendance/export.xlsx") serve_export_launcher_(r);
-  else if(u=="/attendance/export.csv") serve_logs_(r,true);
+  else if(u=="/attendance/export.csv") serve_logs_csv_(r);
   else r->send(404,"text/plain","Not found");
 }
 
@@ -1189,6 +1193,8 @@ void AttendanceWeb::serve_status_(AsyncWebServerRequest *r) {
     }
   }
 
+  // The page polls with brief=1 and asks for the settings again when their version changes.
+  const bool brief = param(r, "brief") == "1";
   std::ostringstream o;
   o << "{\"result\":\"" << esc(last_result_.c_str()) << "\",\"mode\":\"" << mode
     << "\",\"enrolling\":" << (enroll_employee_ >= 0 ? "true" : "false")
@@ -1200,25 +1206,31 @@ void AttendanceWeb::serve_status_(AsyncWebServerRequest *r) {
     << ",\"network_connected\":" << (network_connected ? "true" : "false")
     << ",\"wifi_ssid\":\"" << esc(wifi_ssid) << "\""
     << ",\"ip_address\":\"" << esc(ip_address) << "\""
-    << ",\"hostname\":\"" << esc(App.get_name().c_str()) << "\""
-    << ",\"mode_schedule_enabled\":" << (mode_schedule_enabled_ ? "true" : "false")
-    << ",\"clock_in_schedule_enabled\":"
-    << ((mode_schedule_action_mask_ & (1U << ACTION_CLOCK_IN)) != 0 ? "true" : "false")
-    << ",\"clock_out_schedule_enabled\":"
-    << ((mode_schedule_action_mask_ & (1U << ACTION_CLOCK_OUT)) != 0 ? "true" : "false")
-    << ",\"overtime_in_schedule_enabled\":"
-    << ((mode_schedule_action_mask_ & (1U << ACTION_OVERTIME_IN)) != 0 ? "true" : "false")
-    << ",\"overtime_out_schedule_enabled\":"
-    << ((mode_schedule_action_mask_ & (1U << ACTION_OVERTIME_OUT)) != 0 ? "true" : "false")
-    << ",\"clock_in_time\":\"" << format_time_value(clock_in_minute_) << "\""
-    << ",\"clock_out_time\":\"" << format_time_value(clock_out_minute_) << "\""
-    << ",\"overtime_in_time\":\"" << format_time_value(overtime_in_minute_) << "\""
-    << ",\"overtime_out_time\":\"" << format_time_value(overtime_out_minute_) << "\""
-    << ",\"backend\":" << backend_status_json_()
-    << ",\"free_heap\":" << esp_get_free_heap_size()
-    << ",\"log_capacity\":" << (log_region_size_ / sizeof(LogRecord))
-    << ",\"note_capacity\":" << MAX_DAILY_NOTES
-    << ",\"log_high_water_percent\":" << static_cast<unsigned>(LOG_HIGH_WATER_PERCENT) << "}";
+    << ",\"backend\":" << backend_status_json_(brief)
+    << ",\"versions\":{\"epoch\":" << data_epoch_ << ",\"settings\":" << settings_version_
+    << ",\"employees\":" << employee_generation_ << ",\"notes\":" << note_generation_
+    << ",\"logs\":" << log_version_.load() << "}";
+  if (!brief) {
+    o << ",\"hostname\":\"" << esc(App.get_name().c_str()) << "\""
+      << ",\"mode_schedule_enabled\":" << (mode_schedule_enabled_ ? "true" : "false")
+      << ",\"clock_in_schedule_enabled\":"
+      << ((mode_schedule_action_mask_ & (1U << ACTION_CLOCK_IN)) != 0 ? "true" : "false")
+      << ",\"clock_out_schedule_enabled\":"
+      << ((mode_schedule_action_mask_ & (1U << ACTION_CLOCK_OUT)) != 0 ? "true" : "false")
+      << ",\"overtime_in_schedule_enabled\":"
+      << ((mode_schedule_action_mask_ & (1U << ACTION_OVERTIME_IN)) != 0 ? "true" : "false")
+      << ",\"overtime_out_schedule_enabled\":"
+      << ((mode_schedule_action_mask_ & (1U << ACTION_OVERTIME_OUT)) != 0 ? "true" : "false")
+      << ",\"clock_in_time\":\"" << format_time_value(clock_in_minute_) << "\""
+      << ",\"clock_out_time\":\"" << format_time_value(clock_out_minute_) << "\""
+      << ",\"overtime_in_time\":\"" << format_time_value(overtime_in_minute_) << "\""
+      << ",\"overtime_out_time\":\"" << format_time_value(overtime_out_minute_) << "\""
+      << ",\"free_heap\":" << esp_get_free_heap_size()
+      << ",\"log_capacity\":" << (log_region_size_ / sizeof(LogRecord))
+      << ",\"note_capacity\":" << MAX_DAILY_NOTES
+      << ",\"log_high_water_percent\":" << static_cast<unsigned>(LOG_HIGH_WATER_PERCENT);
+  }
+  o << "}";
   send_json_(r, 200, o.str());
 }
 void AttendanceWeb::serve_employees_(AsyncWebServerRequest *r) {
@@ -1486,6 +1498,7 @@ void AttendanceWeb::clear_logs_(AsyncWebServerRequest *request) {
     return;
   }
   const esp_err_t result = esp_partition_erase_range(partition_, 0, log_region_size_);
+  log_version_++;
   if (result != ESP_OK) {
     ESP_LOGE(TAG, "Failed to erase attendance logs: %d", static_cast<int>(result));
     send_json_(request, 500, "{\"error\":\"刪除失敗，原有紀錄可能仍然存在\"}");
@@ -1633,6 +1646,7 @@ void AttendanceWeb::set_mode_schedule_(AsyncWebServerRequest *request) {
     return;
   }
 
+  settings_version_++;
   last_schedule_bucket_ = 0;
   if (mode_schedule_enabled_)
     update_scheduled_mode_();
@@ -1811,6 +1825,7 @@ void AttendanceWeb::begin_backup_import_(AsyncWebServerRequest *request) {
   }
 
   write_offset_ = 0;
+  log_version_++;
   imported_employee_count_ = 0;
   imported_note_count_ = 0;
   imported_log_count_ = 0;
@@ -2017,6 +2032,7 @@ void AttendanceWeb::abort_backup_import_(AsyncWebServerRequest *request) {
   load_notes_();
   scan_flash_();
   skip_backend_records_();
+  data_epoch_++;
   import_in_progress_ = false;
   import_token_ = 0;
   last_result_ = "資料還原已中止；可重新選擇備份檔匯入";
@@ -2115,7 +2131,9 @@ function worksheet(rows){let x=['<?xml version="1.0" encoding="UTF-8" standalone
   x.push('</sheetData></worksheet>');return x.join('');
 }
 function uniqueSheetName(code,employeeName,used){let base=((code||'未設定')+'_'+(employeeName||'未命名')).replace(/[\\\/?*:[\]]/g,'_').replace(/^'+|'+$/g,'').slice(0,31)||'員工',name=base,n=2,key=name.toLowerCase();while(used.has(key)){const s='_'+n++;name=base.slice(0,31-s.length)+s;key=name.toLowerCase()}used.add(key);return name}
-async function getJson(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('讀取失敗：HTTP '+r.status);return r.json()}
+async function getJson(url){for(let attempt=1;;attempt++){try{const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout?.(60000)});if(!r.ok)throw Error('讀取失敗：HTTP '+r.status);return await r.json()}catch(e){
+  const reason=e.name==='TimeoutError'?'打卡鐘回應逾時':e instanceof TypeError?'無法連線到打卡鐘':e.message;if(attempt>=3)throw Error(reason);
+  const previous=state.textContent;state.textContent=`${reason}，正在重試（第 ${attempt}／2 次）……`;await new Promise(done=>setTimeout(done,2000*attempt));state.textContent=previous}}}
 async function getAllNotes(){const notes=[];let offset=0;while(true){const batch=await getJson('/attendance/api/notes?paged=1&limit=50&offset='+offset);notes.push(...batch.notes);if(batch.done)break;if(batch.next<=offset)throw Error('備註分頁資料異常');offset=batch.next}return notes}
 async function run(){try{
   const active=await getJson('/attendance/api/employees'),notes=await getAllNotes(),logs=[];let offset=0,page=0;
@@ -2144,450 +2162,145 @@ run();
   request->send(response);
 }
 
-void AttendanceWeb::serve_logs_(AsyncWebServerRequest *req,bool csv) {
+void AttendanceWeb::serve_logs_(AsyncWebServerRequest *req) {
   uint32_t cutoff=cutoff_timestamp_(); std::ostringstream o; LogRecord x{};
   const uint32_t slots=log_region_size_/sizeof(x);
-  if(!csv) {
-    o<<"["; bool first=true; uint16_t found=0;
-    for(uint32_t n=0;n<slots && found<100;n++) {
-      uint32_t distance=(n+1)*sizeof(x);
-      uint32_t off=(write_offset_+log_region_size_-(distance%log_region_size_))%log_region_size_;
-      if(esp_partition_read(partition_,off,&x,sizeof(x))!=ESP_OK) break;
-      if(x.magic!=LOG_MAGIC||x.crc!=fnv1a(&x,sizeof(x)-4)||x.timestamp<cutoff) continue;
-      const Employee *e=nullptr; for(auto &q:employees_) if(q.id==x.employee_id){e=&q;break;}
-      time_t tt=x.timestamp; struct tm tmv{}; localtime_r(&tt,&tmv); char ts[24]; strftime(ts,sizeof(ts),"%Y-%m-%d %H:%M:%S",&tmv);
-      if (!first)
-        o << ",";
-      first = false;
-      found++;
-      o<<"{\"time\":\""<<ts<<"\",\"slot\":"<<x.employee_id<<",\"id\":\""<<esc(e?e->code:"")<<"\",\"name\":\""<<esc(e?e->name:"")<<"\",\"action\":\""<<action_label(x.action)<<"\"}";
-    }
-    o<<"]"; send_json_(req,200,o.str()); return;
+  const uint32_t requested = strtoul(param(req, "limit").c_str(), nullptr, 10);
+  const size_t limit = requested == 0 || requested > MAX_RECENT_LOGS ? MAX_RECENT_LOGS : requested;
+  std::vector<LogRecord> records;
+  records.reserve(MAX_RECENT_LOGS);
+  // Records are contiguous behind the write position, so one erase sector's worth
+  // of blank slots means nothing older exists. Requiring a whole run tolerates
+  // single blank slots left by an interrupted write.
+  const uint32_t blank_limit = partition_->erase_size / sizeof(x);
+  uint32_t blank_run = 0;
+  for(uint32_t n=0;n<slots && records.size()<MAX_RECENT_LOGS && blank_run<blank_limit;n++) {
+    uint32_t distance=(n+1)*sizeof(x);
+    uint32_t off=(write_offset_+log_region_size_-(distance%log_region_size_))%log_region_size_;
+    if(esp_partition_read(partition_,off,&x,sizeof(x))!=ESP_OK) break;
+    const auto *raw = reinterpret_cast<const uint8_t *>(&x);
+    blank_run = std::all_of(raw, raw + sizeof(x), [](uint8_t byte) { return byte == 0xFF; }) ? blank_run + 1 : 0;
+    if(x.magic!=LOG_MAGIC||x.crc!=fnv1a(&x,sizeof(x)-4)||x.timestamp<cutoff) continue;
+    records.push_back(x);
   }
-  o<<"\xEF\xBB\xBF時間,員工編號,姓名,狀態,備註\r\n";
+  // Manual entries can be older than swipes inserted before them, so a short
+  // list must be picked by event time, not by insertion order.
+  if (records.size() > limit) {
+    std::stable_sort(records.begin(), records.end(), [](const LogRecord &a, const LogRecord &b) {
+      return a.timestamp > b.timestamp;
+    });
+    records.resize(limit);
+  }
+  o<<"["; bool first=true;
+  for (const auto &x : records) {
+    const Employee *e=nullptr; for(auto &q:employees_) if(q.id==x.employee_id){e=&q;break;}
+    time_t tt=x.timestamp; struct tm tmv{}; localtime_r(&tt,&tmv); char ts[24]; strftime(ts,sizeof(ts),"%Y-%m-%d %H:%M:%S",&tmv);
+    if (!first)
+      o << ",";
+    first = false;
+    o<<"{\"time\":\""<<ts<<"\",\"slot\":"<<x.employee_id<<",\"id\":\""<<esc(e?e->code:"")<<"\",\"name\":\""<<esc(e?e->name:"")<<"\",\"action\":\""<<action_label(x.action)<<"\"}";
+  }
+  o<<"]"; send_json_(req,200,o.str());
+}
+
+void AttendanceWeb::serve_logs_csv_(AsyncWebServerRequest *request) {
+  // Sent in small chunks: two months of records do not fit in RAM as one string.
+  constexpr size_t CHUNK_SIZE = 2048;
+  httpd_req_t *raw_request = *request;
+  auto *response = request->beginResponse(200, "text/csv; charset=utf-8");
+  response->addHeader("Content-Disposition", "attachment; filename=attendance.csv");
+  response->addHeader("Cache-Control", "no-store");
+
+  const uint32_t cutoff = cutoff_timestamp_();
+  const uint32_t slots = log_region_size_ / sizeof(LogRecord);
+  // Fixed for the whole export, so a punch made meanwhile cannot shift the records.
+  const uint32_t start = write_offset_;
+  std::string chunk;
+  chunk.reserve(CHUNK_SIZE + 256);
+  chunk = "\xEF\xBB\xBF時間,員工編號,姓名,狀態,備註\r\n";
+  bool ok = true;
+  LogRecord record{};
   // Export in insertion order; manual entries can have earlier event timestamps.
-  for(uint32_t n=0;n<slots;n++) { uint32_t off=(write_offset_+n*sizeof(x))%log_region_size_; if(esp_partition_read(partition_,off,&x,sizeof(x))!=ESP_OK)break; if(x.magic!=LOG_MAGIC||x.crc!=fnv1a(&x,sizeof(x)-4)||x.timestamp<cutoff)continue;
-    const Employee *e=nullptr; for(auto &q:employees_)if(q.id==x.employee_id){e=&q;break;} time_t tt=x.timestamp; struct tm tmv{}; localtime_r(&tt,&tmv); char ts[24]; strftime(ts,sizeof(ts),"%Y-%m-%d %H:%M:%S",&tmv);
-    const uint32_t date=static_cast<uint32_t>((tmv.tm_year+1900)*10000+(tmv.tm_mon+1)*100+tmv.tm_mday); const char *note=""; for(const auto &n:notes_)if(n.active&&n.employee_id==x.employee_id&&n.date==date){note=n.text;break;}
-    o<<ts<<","<<csv_quote(e?e->code:"")<<","<<csv_quote(e?e->name:"")<<","<<action_label(x.action)<<","<<csv_quote(note)<<"\r\n";
+  for (uint32_t n = 0; n < slots; n++) {
+    const uint32_t offset = (start + n * sizeof(record)) % log_region_size_;
+    if (esp_partition_read(partition_, offset, &record, sizeof(record)) != ESP_OK) {
+      ok = false;
+      break;
+    }
+    if (record.magic != LOG_MAGIC || record.crc != fnv1a(&record, sizeof(record) - 4) || record.timestamp < cutoff)
+      continue;
+    const Employee *employee = nullptr;
+    for (const auto &value : employees_) {
+      if (value.id == record.employee_id) {
+        employee = &value;
+        break;
+      }
+    }
+    time_t timestamp = record.timestamp;
+    struct tm time_info {};
+    localtime_r(&timestamp, &time_info);
+    char time_text[24];
+    strftime(time_text, sizeof(time_text), "%Y-%m-%d %H:%M:%S", &time_info);
+    const uint32_t date = static_cast<uint32_t>((time_info.tm_year + 1900) * 10000 + (time_info.tm_mon + 1) * 100 +
+                                                time_info.tm_mday);
+    const char *note = "";
+    for (const auto &value : notes_) {
+      if (value.active && value.employee_id == record.employee_id && value.date == date) {
+        note = value.text;
+        break;
+      }
+    }
+    chunk += time_text;
+    chunk += ',';
+    chunk += csv_quote(employee ? employee->code : "");
+    chunk += ',';
+    chunk += csv_quote(employee ? employee->name : "");
+    chunk += ',';
+    chunk += action_label(record.action);
+    chunk += ',';
+    chunk += csv_quote(note);
+    chunk += "\r\n";
+    if (chunk.size() >= CHUNK_SIZE) {
+      if (httpd_resp_send_chunk(raw_request, chunk.data(), chunk.size()) != ESP_OK) {
+        ok = false;
+        break;
+      }
+      chunk.clear();
+    }
   }
-  auto *res=req->beginResponse(200,"text/csv; charset=utf-8",o.str().c_str()); res->addHeader("Content-Disposition","attachment; filename=attendance.csv"); req->send(res);
+  if (ok && !chunk.empty())
+    ok = httpd_resp_send_chunk(raw_request, chunk.data(), chunk.size()) == ESP_OK;
+  if (ok)
+    ok = httpd_resp_send_chunk(raw_request, nullptr, 0) == ESP_OK;
+  if (!ok) {
+    // Closing without the final chunk makes the client report a failed download
+    // instead of keeping a file that silently lacks records.
+    ESP_LOGW(TAG, "CSV export was interrupted");
+    httpd_sess_trigger_close(raw_request->handle, httpd_req_to_sockfd(raw_request));
+  }
 }
 
 void AttendanceWeb::serve_page_(AsyncWebServerRequest *r) {
-  static const char PAGE[] PROGMEM = R"HTML(
-<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NFC 打卡鐘管理中心</title>
-<style>body{font:15px system-ui;background:#f3f5f7;margin:auto;max-width:1080px;padding:18px;color:#17202a}h1{margin:4px 0 6px}h2{margin-top:0}.subtitle{color:#687386;margin-bottom:14px}.tabs{position:sticky;top:0;z-index:5;display:flex;gap:7px;overflow:auto;padding:9px;background:#f3f5f7;border-bottom:1px solid #dfe4ea}.tab-button{white-space:nowrap;background:white;color:#314154;border:1px solid #dce2e8}.tab-button.active{background:#1769e0;color:white;border-color:#1769e0}.tab-page{display:none}.tab-page.active{display:block}.card{background:white;border-radius:14px;padding:16px;margin:12px 0;box-shadow:0 2px 12px #0001}.device-status{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}.device-status>div{min-width:0;background:#f6f8fb;border:1px solid #e3e8ee;border-radius:10px;padding:11px}.device-status span{display:block;color:#687386;font-size:13px;margin-bottom:5px}.device-status b{display:block;overflow-wrap:anywhere}.device-status .mode-panel{grid-column:span 2}.mode-actions,.employee-form,.password-form,.backup-form,.toolbar{display:flex;gap:7px;flex-wrap:wrap;align-items:center}.mode-actions{margin-top:8px}.mode-actions button{padding:7px 10px}.mode-help{margin-top:8px;color:#687386;font-size:12px}.online{color:#138a45}.offline{color:#c62828}.manual{color:#1769e0}.overtime-in-text{color:#b77900}.overtime-out-text{color:#1769e0}button,a.btn{border:0;border-radius:8px;padding:9px 13px;background:#1769e0;color:white;text-decoration:none;cursor:pointer}.clock-in{background:#138a45}.clock-out,.danger{background:#c62828}.overtime-in{background:#d99200}.overtime-out{background:#1769e0}.secondary{background:#687386}button:disabled{opacity:.55;cursor:wait}input,select{padding:9px;border:1px solid #ccd2da;border-radius:8px;max-width:230px;background:white}.search{min-width:260px}.employee-form,.password-form,.backup-form{margin-bottom:8px}.backup-form input[type=file]{max-width:300px}.note-form{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.note-form input[type=text]{min-width:230px}dialog{border:0;border-radius:14px;padding:22px;max-width:390px;color:#17202a;box-shadow:0 10px 40px #0005}dialog::backdrop{background:#0008}dialog h3{margin-top:0}dialog input{box-sizing:border-box;width:100%;max-width:none;margin:7px 0 14px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;border-bottom:1px solid #eee}.muted{color:#687386}.scroll{overflow:auto}.pager{display:flex;justify-content:center;align-items:center;gap:10px;margin-top:13px}.guide{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.guide>div{min-width:0;border:1px solid #e3e8ee;border-radius:10px;padding:12px}.guide h3{margin:0 0 9px}.guide p{margin:7px 0}.compact-form{display:grid;gap:8px;min-width:0}.compact-form input{box-sizing:border-box;width:100%;max-width:none;min-width:0}.compact-actions{display:flex;gap:7px;flex-wrap:wrap}.schedule-grid{display:grid;grid-template-columns:repeat(2,minmax(0,230px));gap:10px}.schedule-item{display:grid;gap:7px;border:1px solid #e3e8ee;border-radius:10px;padding:10px;background:#f8fafc}.schedule-item .checkbox-row{color:#17202a}.checkbox-row{display:flex;gap:9px;align-items:center;font-weight:700}.compact-form .checkbox-row input{width:auto;min-width:auto}.dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:7px;vertical-align:-1px}.green{background:#18a558}.red{background:#e53935}.blue{background:#1769e0}.yellow{background:#fbc02d}.orange{background:#ff7a00}.rainbow{background:conic-gradient(#f00,#ff7a00,#ff0,#0b0,#0cc,#06f,#a0f,#f00)}.off{background:#777}code{background:#eef2f6;border-radius:5px;padding:2px 5px;word-break:break-all}details{border:1px solid #e3e8ee;border-radius:10px;padding:12px;margin-top:12px}summary{cursor:pointer;font-weight:700}@media(max-width:780px){.device-status{grid-template-columns:repeat(2,minmax(0,1fr))}.device-status .mode-panel{grid-column:span 2}.guide{grid-template-columns:1fr}}@media(max-width:520px){body{padding:10px}.tabs{margin:0 -10px}.device-status{grid-template-columns:1fr}.device-status .mode-panel{grid-column:span 1}.schedule-grid{grid-template-columns:1fr}.employee-form input,.password-form input,.backup-form input,.search{box-sizing:border-box;width:100%;max-width:none;min-width:0}}</style>
-<h1>NFC 打卡鐘管理中心</h1><div class="subtitle">員工、打卡紀錄與系統設定</div>
-<nav class="tabs" aria-label="管理功能"><button class="tab-button active" data-tab="dashboard" onclick="showTab('dashboard')">總覽</button><button class="tab-button" data-tab="records" onclick="showTab('records')">刷卡紀錄</button><button class="tab-button" data-tab="employees" onclick="showTab('employees')">員工管理</button><button class="tab-button" data-tab="notes" onclick="showTab('notes')">請假／備註</button><button class="tab-button" data-tab="settings" onclick="showTab('settings')">系統設定</button><button class="tab-button" data-tab="help" onclick="showTab('help')">使用說明</button></nav>
-<main>
-<section id="tab-dashboard" class="tab-page active"><div class="card"><b id="status">正在讀取打卡鐘狀態…</b><div class="muted">最多可管理 100 位員工，刷卡資料保存最近兩個日曆月。</div><div class="device-status"><div><span>打卡鐘時間</span><b id="current_time">讀取中…</b></div><div><span>時間設定方式</span><b id="time_source">讀取中…</b></div><div><span>備用時鐘</span><b id="hardware_rtc_status">讀取中…</b></div><div><span>網路狀態</span><b id="network_status">讀取中…</b></div><div><span>Wi-Fi 名稱</span><b id="wifi_ssid">讀取中…</b></div><div><span>IP 位址</span><b id="ip_address">讀取中…</b></div><div><span>後端連線</span><b id="backend_state">讀取中…</b></div><div><span>待上傳打卡</span><b id="backend_pending">讀取中…</b></div><div class="mode-panel"><span>目前打卡模式</span><b id="mode_display">讀取中…</b><div class="mode-actions"><button id="clock_in_mode_button" class="clock-in" onclick="setAttendanceMode('in')">上班</button><button id="clock_out_mode_button" class="clock-out" onclick="setAttendanceMode('out')">下班</button><button id="overtime_in_mode_button" class="overtime-in" onclick="setAttendanceMode('overtime_in')">加班上班</button><button id="overtime_out_mode_button" class="overtime-out" onclick="setAttendanceMode('overtime_out')">加班下班</button></div><div id="mode_help" class="mode-help">正在讀取自動切換設定…</div></div></div></div><div class="card"><h2>近期刷卡</h2><p class="muted">顯示最近 10 筆成功保存的紀錄；完整資料請前往「刷卡紀錄」。</p><div class="scroll"><table><thead><tr><th>時間</th><th>員工編號</th><th>姓名</th><th>打卡類型</th></tr></thead><tbody id="dashboard_logs"><tr><td colspan="4">讀取中…</td></tr></tbody></table></div></div></section>
-<section id="tab-records" class="tab-page"><div class="card"><h2>管理員補打卡</h2><div class="note-form"><select id="manual_punch_employee" aria-label="補打卡員工"><option value="">選擇員工</option></select><input id="manual_punch_time" type="datetime-local" step="1" aria-label="補打卡日期時間"><select id="manual_punch_action" aria-label="補打卡類型"><option value="1">上班</option><option value="0">下班</option><option value="2">加班上班</option><option value="3">加班下班</option></select><input id="manual_punch_password" type="password" autocomplete="current-password" placeholder="管理員密碼"><button id="manual_punch_button" onclick="saveManualPunch()">保存補打卡</button></div><p class="muted">使用打卡鐘時區（UTC+8），可補登最近兩個日曆月內的紀錄，不可設定未來時間。補打卡會新增一筆紀錄，並納入 Excel 與備份；不會取代原有紀錄。</p><p id="manual_punch_result" role="status" class="muted"></p></div><div class="card"><h2>刷卡紀錄</h2><div class="toolbar"><input id="records_search" class="search" placeholder="搜尋日期、工號、姓名或打卡類型" oninput="logPage=1;renderLogs()"><a class="btn" href="/attendance/export.xlsx">下載兩個月 Excel 彙總表</a></div><p class="muted">最近 100 筆紀錄以每頁 20 筆顯示；下載的 Excel 仍包含裝置內保存的完整兩個月資料。</p><div class="scroll"><table><thead><tr><th>時間</th><th>員工編號</th><th>姓名</th><th>打卡類型</th><th>當日備註</th></tr></thead><tbody id="logs"><tr><td colspan="5">切換到本頁後自動讀取…</td></tr></tbody></table></div><div class="pager"><button class="secondary" onclick="changeLogPage(-1)">上一頁</button><span id="logs_page_info">第 1 頁</span><button class="secondary" onclick="changeLogPage(1)">下一頁</button></div></div></section>
-<section id="tab-employees" class="tab-page"><div class="card"><h2>員工管理</h2><div class="employee-form"><input id="employee_code" maxlength="16" placeholder="員工編號，例如 JFE-001"><input id="employee_name" maxlength="40" placeholder="員工姓名"><input id="employee_password" type="password" autocomplete="current-password" placeholder="管理員密碼"><button onclick="saveEmployee()">新增／更新員工</button></div><p class="muted">新增、修改或刪除員工時都需要管理員密碼。相同工號或卡片不會重複登記。</p><div class="toolbar"><input id="employee_search" class="search" placeholder="搜尋員工編號、姓名或卡號" oninput="employeePage=1;renderEmployees()"><span id="employee_count" class="muted"></span></div><div class="scroll"><table><thead><tr><th>員工編號</th><th>姓名</th><th>卡號</th><th>狀態</th><th></th></tr></thead><tbody id="employees"><tr><td colspan="5">切換到本頁後自動讀取…</td></tr></tbody></table></div><div class="pager"><button class="secondary" onclick="changeEmployeePage(-1)">上一頁</button><span id="employees_page_info">第 1 頁</span><button class="secondary" onclick="changeEmployeePage(1)">下一頁</button></div></div></section>
-<section id="tab-notes" class="tab-page"><div class="card"><h2>每日請假／備註</h2><p class="muted">由管理員手動記錄事假、病假或其他說明；每筆最多 15 個字，最多保存 500 筆。</p><div class="note-form"><input id="note_date" type="date"><select id="note_employee"><option value="">選擇員工</option></select><input id="note_text" type="text" maxlength="15" placeholder="例如：事假、病假、特休"><button id="save_note_button" onclick="saveDailyNote()">儲存備註</button></div><div class="toolbar"><input id="notes_search" class="search" placeholder="搜尋日期、工號、姓名或備註" oninput="notePage=1;renderNotes()"><span id="notes_count" class="muted"></span></div><div class="scroll"><table><thead><tr><th>日期</th><th>員工編號</th><th>姓名</th><th>備註</th><th></th></tr></thead><tbody id="notes"><tr><td colspan="5">切換到本頁後自動讀取…</td></tr></tbody></table></div><div class="pager"><button class="secondary" onclick="changeNotePage(-1)">上一頁</button><span id="notes_page_info">第 1 頁</span><button class="secondary" onclick="changeNotePage(1)">下一頁</button></div></div></section>
-<section id="tab-settings" class="tab-page"><div class="card"><h2>後端連線</h2><div class="compact-form"><label class="checkbox-row"><input id="backend_enabled" type="checkbox">上傳打卡到後端伺服器</label><div class="schedule-grid"><label>通訊協定<select id="backend_scheme" onchange="toggleFingerprint()"><option value="http">http</option><option value="https">https</option></select></label><label>主機名稱（hostname）或 IP<input id="backend_host" type="text" maxlength="200" autocapitalize="off" spellcheck="false" placeholder="例如 192.168.1.10" onchange="splitBackendUrl()"></label><label>連接埠（留空使用預設）<input id="backend_port" type="number" min="1" max="65535" placeholder="80／443"></label><label>路徑<input id="backend_path" type="text" maxlength="33" autocapitalize="off" spellcheck="false" placeholder="/api"></label></div><label id="backend_fingerprint_row">信任的憑證指紋（SHA-256，僅自簽或內部憑證需要）<input id="backend_fingerprint" type="text" maxlength="110" autocapitalize="off" spellcheck="false" placeholder="留空＝使用公開 CA 驗證"></label><div id="backend_untrusted" class="danger-zone" hidden><b>伺服器憑證尚未受信任</b><p>指紋：<code id="backend_untrusted_value" style="overflow-wrap:anywhere"></code></p><p class="muted">請與伺服器上的憑證指紋核對；一致才按下方按鈕，否則可能有人攔截連線。</p><button type="button" class="secondary" onclick="trustCertificate()">指紋相符，填入此憑證</button></div><input id="backend_api_key" type="password" autocomplete="off" maxlength="128" placeholder="API 金鑰"><input id="backend_password" type="password" autocomplete="current-password" placeholder="管理員密碼"><div class="compact-actions"><button id="backend_save_button" onclick="backendAction('save')">儲存並測試</button><button id="backend_test_button" class="secondary" onclick="backendAction('test')">測試連線</button><button id="backend_employees_button" class="secondary" onclick="backendAction('employees')">重新取得員工資料</button><button id="backend_cards_button" class="secondary" onclick="backendAction('cards')">將本機卡號登記到後端</button></div></div><p id="backend_summary" role="status" class="muted">正在讀取目前設定…</p><p class="muted">API 金鑰與後端 .env 的 API_KEY 相同，保存後不會再顯示；留空代表沿用原金鑰。離線時打卡會先存在本機，恢復連線後自動補傳。首次啟用前的舊紀錄不會上傳。</p><p class="muted">每次開機連上後端時，會先取得所有員工的工號、姓名與卡號，並以後端資料為準。</p></div><div class="card"><h2>自動模式切換</h2><div class="compact-form"><label class="checkbox-row"><input id="mode_schedule_enabled" type="checkbox" onchange="toggleScheduleInputs()">啟用自動定時切換</label><div class="schedule-grid"><div class="schedule-item"><label class="checkbox-row"><input id="clock_in_schedule_enabled" type="checkbox" onchange="toggleScheduleInputs()">上班</label><input id="clock_in_time" type="time" step="60" aria-label="上班切換時間"></div><div class="schedule-item"><label class="checkbox-row"><input id="clock_out_schedule_enabled" type="checkbox" onchange="toggleScheduleInputs()">下班</label><input id="clock_out_time" type="time" step="60" aria-label="下班切換時間"></div><div class="schedule-item"><label class="checkbox-row"><input id="overtime_in_schedule_enabled" type="checkbox" onchange="toggleScheduleInputs()">加班上班</label><input id="overtime_in_time" type="time" step="60" aria-label="加班上班切換時間"></div><div class="schedule-item"><label class="checkbox-row"><input id="overtime_out_schedule_enabled" type="checkbox" onchange="toggleScheduleInputs()">加班下班</label><input id="overtime_out_time" type="time" step="60" aria-label="加班下班切換時間"></div></div><input id="mode_schedule_password" type="password" autocomplete="current-password" placeholder="管理員密碼"><div class="compact-actions"><button id="save_mode_schedule_button" onclick="saveModeSchedule()">儲存自動切換設定</button></div></div><p id="mode_schedule_summary" class="muted">正在讀取目前設定…</p><p class="muted">四種模式可分別勾選並設定每天的切換時間；已啟用的模式不可使用相同時間。關閉總開關後，模式只會由實體按鍵、管理網頁或 Home Assistant 變更。設定會保存於裝置，重新開機仍保留。</p></div><div class="card"><h2>時間設定</h2><div class="guide"><div><h3>自動校時方式</h3><p>開機時先使用備用時鐘，網路恢復後會自動校正時間。</p><p>管理員手動設定後，本次開機期間會以手動時間為準；重新開機後恢復網路自動校時。</p></div><div><h3>管理員手動校時</h3><div class="compact-form"><input id="manual_time" type="datetime-local" step="1"><input id="time_password" type="password" autocomplete="current-password" placeholder="管理員密碼"><div class="compact-actions"><button id="set_manual_time_button" onclick="setManualTime()">使用手動時間</button><button id="restore_auto_time_button" class="secondary" onclick="restoreAutomaticTime()">恢復網路校時</button></div></div><p class="muted">手動時間會同步保存到備用時鐘，斷電期間仍能繼續走時。</p></div></div></div><div class="card"><h2>管理員密碼</h2><div class="password-form"><input id="current_admin_password" type="password" autocomplete="current-password" placeholder="目前管理員密碼"><input id="new_admin_password" type="password" autocomplete="new-password" minlength="8" maxlength="64" placeholder="新密碼（8～64 字元）"><input id="confirm_admin_password" type="password" autocomplete="new-password" minlength="8" maxlength="64" placeholder="再次輸入新密碼"><button id="change_admin_password_button" onclick="changeAdminPassword()">修改管理員密碼</button></div><p class="muted">管理頁登入與所有需要核實身分的操作使用同一組密碼；帳號固定為 <code>admin</code>。</p></div><div class="card"><h2>資料備份與還原</h2><p><button id="export_backup_button" onclick="exportBackup()">匯出完整備份</button></p><div class="backup-form"><input id="backup_file" type="file" accept="application/json,.json"><input id="backup_password" type="password" autocomplete="current-password" placeholder="管理員密碼"><button id="import_backup_button" class="danger" onclick="importBackup()">匯入並取代現有資料</button></div><p id="backup_status" class="muted">備份包含員工、卡片、每日備註及刷卡紀錄，不包含管理員密碼、Wi-Fi 密碼或自動切換設定。</p><p class="muted">匯入前請先匯出目前資料。匯入會清除裝置內既有資料，再以備份內容取代。</p></div><div class="card"><h2>清除刷卡紀錄</h2><p>永久刪除裝置內所有刷卡紀錄，不會刪除員工與每日備註。</p><button id="clear_logs_button" class="danger" onclick="clearAllLogs()">刪除所有刷卡紀錄</button><p class="muted">建議先下載 Excel 或匯出完整備份。刪除前必須再次輸入管理員密碼。</p></div></section>
-<section id="tab-help" class="tab-page"><div class="card"><h2>燈號與聲音提示</h2><div class="guide"><div><h3>燈號</h3><p><span class="dot green"></span><b>綠燈：</b>上班打卡模式。</p><p><span class="dot red"></span><b>紅燈：</b>下班打卡模式。</p><p><span class="dot yellow"></span><b>黃燈：</b>加班上班模式。</p><p><span class="dot blue"></span><b>藍燈：</b>加班下班模式。</p><p><span class="dot rainbow"></span><b>七彩循環：</b>請將要登記的新卡靠近感應區。</p><p><span class="dot orange"></span><b>橘燈閃爍：</b>Wi-Fi 未連線；若備用時鐘正常，仍可照常刷卡。</p><p><span class="dot off"></span><b>燈光熄滅：</b>裝置正在開機，或尚未選擇打卡模式。</p></div><div><h3>蜂鳴器</h3><p><b>叫一聲：</b>刷卡成功，或新卡登記完成。</p><p><b>叫兩聲：</b>後端在設定的時數內（預設 0.5 小時）已有相同類型的打卡，未重複記錄。</p><p><b>連叫三聲：</b>卡片尚未登記、後端拒絕、卡片已屬於其他員工、時間尚未準備完成，或資料保存失敗。</p><p>發生問題時，請回到「總覽」查看畫面最上方的提示。</p></div><div><h3>日常使用</h3><p>按下打卡鐘上的模式按鍵，或在「總覽」遠端切換模式，再請員工依序刷卡。</p><p>登記新卡時，先到「員工管理」找到該員工並按「登記卡片」，看到七彩燈後再將卡片靠近感應區。</p></div><div><h3>管理網址</h3><p><a id="manage_url" href="http://nfc-attendance-clock.local/attendance/"><code id="manage_url_text">http://nfc-attendance-clock.local/attendance/</code></a></p><p>電腦或手機需與打卡鐘連接同一個區域網路。若固定名稱無法開啟，請改用「總覽」顯示的 IP 位址。</p></div></div><details><summary>進階設備資訊</summary><p>軟體版本：v2.0.1｜讀卡器：RC522｜備用時鐘：DS3231｜狀態燈：GPIO8 WS2812（亮度 65%）</p><p>時間會依序使用中國、台灣、新加坡的網路校時服務。固定網址使用 mDNS；部分路由器或不同網段可能無法使用固定名稱。</p></details></div></section>
-</main>
-<dialog id="clear_logs_dialog" onclose="document.getElementById('clear_logs_password').value=''"><h3>確認刪除紀錄</h3><p>請重新輸入管理員密碼。核實成功後，所有刷卡紀錄會立即永久刪除。</p><input id="clear_logs_password" type="password" autocomplete="current-password" placeholder="管理員密碼" onkeydown="if(event.key==='Enter'){event.preventDefault();confirmClearLogs()}"><div><button id="confirm_clear_logs_button" class="danger" onclick="confirmClearLogs()">確認永久刪除</button> <button class="secondary" onclick="closeClearLogsDialog()">取消</button></div></dialog>
-<script>
-const element=id=>document.getElementById(id);
-const html=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const json=(url,options)=>fetch(url,{cache:'no-store',...options}).then(async response=>{const value=await response.json();if(!response.ok)throw Error(value.error||response.status);return value});
-const PAGE_SIZE=20;
-let currentTab='dashboard',employeesCache=[],notesCache=[],logsCache=[],scheduleFormLoaded=false,backendFormLoaded=false;
-let employeePage=1,notePage=1,logPage=1;
-const pageCount=items=>Math.max(1,Math.ceil(items.length/PAGE_SIZE));
-const pageSlice=(items,page)=>items.slice((page-1)*PAGE_SIZE,page*PAGE_SIZE);
-function consumerTimeSource(value){
-  const text=String(value||'');
-  if(text.includes('手動'))return '管理員手動設定';
-  if(text.includes('SNTP')||text.includes('網路'))return '網路自動校正';
-  if(text.includes('DS3231'))return '備用時鐘';
-  return text||'等待時間準備完成';
-}
-function showTab(tab){
-  if(!element('tab-'+tab))tab='dashboard';
-  currentTab=tab;
-  document.querySelectorAll('.tab-page').forEach(page=>page.classList.toggle('active',page.id==='tab-'+tab));
-  document.querySelectorAll('.tab-button').forEach(button=>button.classList.toggle('active',button.dataset.tab===tab));
-  history.replaceState(null,'','#'+tab);
-  load();
-}
-async function loadStatus(){
-  const status=await json('/attendance/api/status');
-  element('status').textContent=status.result+'｜目前模式：'+status.mode+(status.enrolling?'｜請將新卡靠近感應區':'')+(status.time_valid?'':'｜時間尚未準備完成');
-  const modeDisplay=element('mode_display');
-  modeDisplay.textContent=status.mode||'未設定';
-  modeDisplay.className=status.mode==='上班'?'online':(status.mode==='下班'?'offline':(status.mode==='加班上班'?'overtime-in-text':(status.mode==='加班下班'?'overtime-out-text':'')));
-  element('current_time').textContent=status.current_time||'尚未準備完成';
-  element('time_source').textContent=consumerTimeSource(status.time_source);
-  element('time_source').className=status.manual_time_override?'manual':(status.time_valid?'online':'offline');
-  const hardwareRtcStatus=element('hardware_rtc_status');
-  hardwareRtcStatus.textContent=status.hardware_rtc_connected?'運作正常':'未偵測到';
-  hardwareRtcStatus.className=status.hardware_rtc_connected?'online':'offline';
-  const manualTimeInput=element('manual_time');
-  if(status.time_valid&&document.activeElement!==manualTimeInput)manualTimeInput.value=(status.current_time||'').replace(' ','T');
-  const noteDateInput=element('note_date');
-  if(status.time_valid&&!noteDateInput.value)noteDateInput.value=(status.current_time||'').slice(0,10);
-  const networkStatus=element('network_status');
-  networkStatus.textContent=status.network_connected?'連線正常':'目前離線';
-  networkStatus.className=status.network_connected?'online':'offline';
-  element('wifi_ssid').textContent=status.wifi_ssid||'未連線';
-  element('ip_address').textContent=status.ip_address||'尚未取得';
-  if(status.hostname){const manageUrl='http://'+status.hostname+'.local/attendance/';element('manage_url').href=manageUrl;element('manage_url_text').textContent=manageUrl}
-  showBackend(status.backend);
-  const scheduleEnabled=Boolean(status.mode_schedule_enabled);
-  const schedules=[
-    {id:'clock_in',label:'上班',enabled:Boolean(status.clock_in_schedule_enabled),time:String(status.clock_in_time||'00:00')},
-    {id:'clock_out',label:'下班',enabled:Boolean(status.clock_out_schedule_enabled),time:String(status.clock_out_time||'14:00')},
-    {id:'overtime_in',label:'加班上班',enabled:Boolean(status.overtime_in_schedule_enabled),time:String(status.overtime_in_time||'18:00')},
-    {id:'overtime_out',label:'加班下班',enabled:Boolean(status.overtime_out_schedule_enabled),time:String(status.overtime_out_time||'22:00')}
-  ];
-  const activeScheduleText=schedules.filter(schedule=>schedule.enabled).map(schedule=>`${schedule.time} ${schedule.label}`).join('、');
-  const savedScheduleText=schedules.map(schedule=>`${schedule.label} ${schedule.time}${schedule.enabled?'':'（未啟用）'}`).join('、');
-  element('mode_help').textContent=scheduleEnabled?`按下模式後會維持到下一個排程時間；目前排程：${activeScheduleText}。`:'自動定時切換目前已關閉；模式只會由按鍵、網頁或 Home Assistant 變更。';
-  element('mode_schedule_summary').textContent=scheduleEnabled?`目前已啟用：${activeScheduleText}。`:`目前已關閉；已保存設定：${savedScheduleText}。`;
-  if(!scheduleFormLoaded){
-    element('mode_schedule_enabled').checked=scheduleEnabled;
-    schedules.forEach(schedule=>{element(`${schedule.id}_schedule_enabled`).checked=schedule.enabled;element(`${schedule.id}_time`).value=schedule.time});
-    scheduleFormLoaded=true;toggleScheduleInputs();
+  // no-cache lets the browser keep the page but makes it check the ETag every time.
+  const auto known = r->get_header("If-None-Match");
+  if (known.has_value() && known->find(page_etag_) != std::string::npos) {
+    auto *unchanged = r->beginResponse(304, "text/html; charset=utf-8");
+    // ESPHome maps status codes it does not know, 304 included, to 500.
+    httpd_resp_set_status(*r, "304 Not Modified");
+    unchanged->addHeader("ETag", page_etag_);
+    unchanged->addHeader("Cache-Control", "private, no-cache");
+    r->send(unchanged);
+    return;
   }
-}
-function toggleFingerprint(){element('backend_fingerprint_row').hidden=element('backend_scheme').value!=='https'}
-function trustCertificate(){
-  element('backend_scheme').value='https';toggleFingerprint();element('backend_fingerprint').value=element('backend_untrusted_value').textContent;
-  alert('已填入指紋，請輸入管理員密碼並按「儲存並測試」。');element('backend_password').focus();
-}
-function showBackend(backend){
-  element('backend_untrusted').hidden=!backend.untrusted_certificate;element('backend_untrusted_value').textContent=(backend.untrusted_certificate.match(/../g)||[]).join(':');
-  const state=element('backend_state');state.textContent=backend.state;state.className=backend.ok?'online':(backend.enabled?'offline':'');
-  element('backend_pending').textContent=backend.enabled?`${backend.pending} 筆`:'—';
-  const url=`${backend.scheme}://${backend.host}${backend.port?':'+backend.port:''}${backend.path==='/'?'':backend.path}`;
-  element('backend_summary').textContent=(backend.host?`目前設定：${url}。`:'尚未設定主機。')+`狀態：${backend.state}。`+(backend.enabled?`待上傳 ${backend.pending} 筆。員工資料：${backend.employees}。`:'')+(backend.rejected?`累計 ${backend.rejected} 筆未能上傳，請在後端人工補登。`:'');
-  element('backend_api_key').placeholder=backend.api_key_set?'API 金鑰（已設定，留空沿用）':'API 金鑰';
-  if(backendFormLoaded)return;
-  element('backend_enabled').checked=backend.enabled;element('backend_scheme').value=backend.scheme;element('backend_host').value=backend.host;
-  element('backend_port').value=backend.port||'';element('backend_path').value=backend.path;element('backend_fingerprint').value=backend.fingerprint;toggleFingerprint();backendFormLoaded=true;
-}
-function splitBackendUrl(){
-  // Accept a whole pasted URL in the hostname field.
-  const value=element('backend_host').value.trim();if(!/^https?:\/\//i.test(value))return;
-  try{const url=new URL(value);element('backend_scheme').value=url.protocol.slice(0,-1);toggleFingerprint();element('backend_host').value=url.hostname;element('backend_port').value=url.port;if(url.pathname!=='/')element('backend_path').value=url.pathname.replace(/\/+$/,'')}catch(ignore){}
-}
-async function backendAction(action){
-  splitBackendUrl();
-  const input=element('backend_password'),password=input.value,button=element(`backend_${action}_button`);
-  if(!password){alert('請輸入管理員密碼');input.focus();return}
-  if(action==='cards'&&!confirm('確定將本機所有已綁定的卡號登記到後端？後端相同工號的員工會改用本機的卡號。'))return;
-  button.disabled=true;
-  try{
-    if(action==='save')await postForm('/attendance/api/backend',{enabled:element('backend_enabled').checked?'1':'0',scheme:element('backend_scheme').value,host:element('backend_host').value.trim(),port:element('backend_port').value,path:element('backend_path').value.trim(),fingerprint:element('backend_fingerprint').value.replace(/[:\s]/g,''),api_key:element('backend_api_key').value.trim(),password});
-    else await postForm('/attendance/api/backend-'+action,{password});
-    input.value='';if(action==='save'){element('backend_api_key').value='';backendFormLoaded=false}
-    await loadStatus();setTimeout(()=>loadStatus().catch(()=>{}),1500);
-  }catch(error){input.value='';alert(error.message);input.focus()}finally{button.disabled=false}
-}
-function toggleScheduleInputs(){
-  const enabled=element('mode_schedule_enabled').checked;
-  ['clock_in','clock_out','overtime_in','overtime_out'].forEach(id=>{
-    const scheduleEnabled=element(`${id}_schedule_enabled`);scheduleEnabled.disabled=!enabled;element(`${id}_time`).disabled=!enabled||!scheduleEnabled.checked;
-  });
-}
-async function saveManualPunch(){
-  const slot=element('manual_punch_employee').value,value=element('manual_punch_time').value,
-    action=element('manual_punch_action').value,input=element('manual_punch_password'),password=input.value;
-  if(!slot||!value){alert('請選擇員工並輸入補打卡日期時間');return}
-  // Explicit device timezone, independent of the browser's timezone.
-  const timestamp=Math.floor(Date.parse(value+'+08:00')/1000);
-  if(!Number.isFinite(timestamp)){alert('日期時間格式不正確');return}
-  if(!password){alert('請輸入管理員密碼');input.focus();return}
-  const employee=element('manual_punch_employee').selectedOptions[0].textContent,
-    label=element('manual_punch_action').selectedOptions[0].textContent;
-  if(!confirm(`確定新增補打卡？\n${employee}\n${value.replace('T',' ')}（UTC+8） ${label}`))return;
-  const button=element('manual_punch_button'),result=element('manual_punch_result');button.disabled=true;
-  try{
-    await postForm('/attendance/api/manual-punch',{slot,action,timestamp:String(timestamp),password});
-    input.value='';result.textContent=`已保存：${employee} ${value.replace('T',' ')} ${label}。`;
-    try{await loadStatus();await loadLogs()}catch(error){result.textContent+=' 畫面更新失敗，請重新整理；補打卡已保存，請勿重複提交。'}
-  }catch(error){input.value='';result.textContent='未確認保存成功：'+error.message+'。若連線中斷，請先查核紀錄再重試。'}finally{button.disabled=false}
-}
-async function saveModeSchedule(){
-  const enabled=element('mode_schedule_enabled').checked,passwordInput=element('mode_schedule_password'),password=passwordInput.value;
-  const schedules=['clock_in','clock_out','overtime_in','overtime_out'].map(id=>({id,enabled:element(`${id}_schedule_enabled`).checked,time:element(`${id}_time`).value}));
-  if(schedules.some(schedule=>!schedule.time)){alert('請設定四種模式的切換時間');return}
-  const activeSchedules=schedules.filter(schedule=>schedule.enabled);
-  if(enabled&&activeSchedules.length===0){alert('啟用自動切換時，請至少勾選一種模式');return}
-  if(new Set(activeSchedules.map(schedule=>schedule.time)).size!==activeSchedules.length){alert('已啟用的模式不可設定相同切換時間');return}
-  if(!password){alert('請輸入管理員密碼');passwordInput.focus();return}
-  const button=element('save_mode_schedule_button');button.disabled=true;
-  try{
-    const values={enabled:enabled?'1':'0',password};
-    schedules.forEach(schedule=>{values[`${schedule.id}_enabled`]=schedule.enabled?'1':'0';values[`${schedule.id}_time`]=schedule.time});
-    await postForm('/attendance/api/mode-schedule',values);
-    passwordInput.value='';scheduleFormLoaded=false;await loadStatus();alert(enabled?'自動定時切換已啟用並保存。':'自動定時切換已關閉並保存。');
-  }catch(error){passwordInput.value='';alert(error.message);passwordInput.focus()}finally{button.disabled=false}
-}
-function updateNoteEmployeeOptions(){
-  const noteEmployee=element('note_employee'),selectedEmployee=noteEmployee.value;
-  noteEmployee.innerHTML='<option value="">選擇員工</option>'+employeesCache.map(employee=>`<option value="${employee.slot}">${html(employee.id)}｜${html(employee.name)}</option>`).join('');
-  if(employeesCache.some(employee=>String(employee.slot)===selectedEmployee))noteEmployee.value=selectedEmployee;
-}
-async function loadEmployees(){
-  employeesCache=await json('/attendance/api/employees');
-  employeesCache.sort((a,b)=>String(a.id).localeCompare(String(b.id),'zh-Hant',{numeric:true}));
-  updateNoteEmployeeOptions();
-  const punchEmployee=element('manual_punch_employee'),punchSelection=punchEmployee.value;
-  punchEmployee.innerHTML='<option value="">選擇員工</option>'+employeesCache.map(employee=>`<option value="${employee.slot}">${html(employee.id)}｜${html(employee.name)}</option>`).join('');
-  if(employeesCache.some(employee=>String(employee.slot)===punchSelection))punchEmployee.value=punchSelection;
-  renderEmployees();
-}
-async function readAllNotes(includeAll=false,progress=null){
-  const notes=[];let offset=0,page=0;
-  while(true){
-    if(progress)progress.textContent=`正在讀取第 ${++page} 批每日備註……`;
-    const batch=await json(`/attendance/api/notes?paged=1&limit=50&offset=${offset}${includeAll?'&all=1':''}`);
-    notes.push(...batch.notes);
-    if(batch.done)break;
-    if(batch.next<=offset)throw Error('備註分頁資料異常');
-    offset=batch.next;
-  }
-  return notes;
-}
-async function loadNotes(){
-  notesCache=await readAllNotes(false);
-  notesCache.sort((a,b)=>b.date.localeCompare(a.date)||String(a.id).localeCompare(String(b.id),'zh-Hant',{numeric:true}));
-  renderNotes();
-}
-async function loadLogs(){
-  logsCache=await json('/attendance/api/logs');
-  logsCache.sort((a,b)=>b.time.localeCompare(a.time));
-  renderDashboardLogs();
-  renderLogs();
-}
-function renderDashboardLogs(){
-  const rows=logsCache.slice(0,10);
-  element('dashboard_logs').innerHTML=rows.length?rows.map(log=>`<tr><td>${html(log.time)}</td><td>${html(log.id||'未設定')}</td><td>${html(log.name||'未知員工')}</td><td>${html(log.action)}</td></tr>`).join(''):'<tr><td colspan="4">尚無成功保存的刷卡紀錄</td></tr>';
-}
-function renderEmployees(){
-  const query=element('employee_search').value.trim().toLocaleLowerCase(),filtered=employeesCache.filter(employee=>[employee.id,employee.name,employee.uid].some(value=>String(value||'').toLocaleLowerCase().includes(query))),pages=pageCount(filtered);
-  employeePage=Math.min(employeePage,pages);const rows=pageSlice(filtered,employeePage);
-  element('employee_count').textContent=`共 ${filtered.length} 位員工`;
-  element('employees_page_info').textContent=`第 ${employeePage}／${pages} 頁`;
-  element('employees').innerHTML=rows.length?rows.map(employee=>`<tr><td>${html(employee.id)}</td><td>${html(employee.name)}</td><td>${html(employee.uid||'尚未登記')}</td><td>${employee.active?'使用中':'已停用'}</td><td><button onclick="enroll(${employee.slot})">登記卡片</button> <button class="danger" onclick="removeEmployee(${employee.slot})">刪除</button></td></tr>`).join(''):'<tr><td colspan="5">沒有符合條件的員工</td></tr>';
-}
-function renderNotes(){
-  const query=element('notes_search').value.trim().toLocaleLowerCase(),filtered=notesCache.filter(note=>[note.date,note.id,note.name,note.note].some(value=>String(value||'').toLocaleLowerCase().includes(query))),pages=pageCount(filtered);
-  notePage=Math.min(notePage,pages);const rows=pageSlice(filtered,notePage);
-  element('notes_count').textContent=`共 ${filtered.length} 筆備註`;
-  element('notes_page_info').textContent=`第 ${notePage}／${pages} 頁`;
-  element('notes').innerHTML=rows.length?rows.map(note=>`<tr><td>${html(note.date)}</td><td>${html(note.id||'—')}</td><td>${html(note.name)}</td><td>${html(note.note)}</td><td><button class="secondary" onclick="editDailyNote(${note.slot},'${note.date}','${encodeURIComponent(note.note)}')">修改</button> <button class="danger" onclick="deleteDailyNote(${note.slot},'${note.date}')">刪除</button></td></tr>`).join(''):'<tr><td colspan="5">沒有符合條件的備註</td></tr>';
-}
-function renderLogs(){
-  const searchElement=element('records_search');
-  if(!searchElement)return;
-  const query=searchElement.value.trim().toLocaleLowerCase(),filtered=logsCache.filter(log=>[log.time,log.id,log.name,log.action].some(value=>String(value||'').toLocaleLowerCase().includes(query))),pages=pageCount(filtered),noteMap=new Map(notesCache.map(note=>[note.date+'|'+note.slot,note.note]));
-  logPage=Math.min(logPage,pages);const rows=pageSlice(filtered,logPage);
-  element('logs_page_info').textContent=`第 ${logPage}／${pages} 頁，共 ${filtered.length} 筆`;
-  element('logs').innerHTML=rows.length?rows.map(log=>`<tr><td>${html(log.time)}</td><td>${html(log.id||'未設定')}</td><td>${html(log.name||'未知員工')}</td><td>${html(log.action)}</td><td>${html(noteMap.get(log.time.slice(0,10)+'|'+log.slot)||'')}</td></tr>`).join(''):'<tr><td colspan="5">沒有符合條件的刷卡紀錄</td></tr>';
-}
-function changeEmployeePage(step){employeePage=Math.max(1,employeePage+step);renderEmployees()}
-function changeNotePage(step){notePage=Math.max(1,notePage+step);renderNotes()}
-function changeLogPage(step){logPage=Math.max(1,logPage+step);renderLogs()}
-async function loadActiveTab(){
-  if(currentTab==='dashboard')await loadLogs();
-  else if(currentTab==='records'){await Promise.all([loadLogs(),loadNotes(),loadEmployees()]);renderLogs()}
-  else if(currentTab==='employees')await loadEmployees();
-  else if(currentTab==='notes')await Promise.all([loadEmployees(),loadNotes()]);
-}
-async function load(){
-  try{await loadStatus();await loadActiveTab()}
-  catch(error){element('status').textContent='資料讀取失敗，請確認打卡鐘連線後重試：'+error.message}
-}
-async function setAttendanceMode(mode){
-  const modes={in:{label:'上班',button:'clock_in_mode_button'},out:{label:'下班',button:'clock_out_mode_button'},overtime_in:{label:'加班上班',button:'overtime_in_mode_button'},overtime_out:{label:'加班下班',button:'overtime_out_mode_button'}};
-  const selected=modes[mode];if(!selected)return;
-  if(!confirm(`確定切換為${selected.label}模式？接下來所有員工都會刷${selected.label}卡。`))return;
-  const button=element(selected.button);button.disabled=true;
-  try{
-    const body=new URLSearchParams({mode});
-    await json('/attendance/api/mode',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body});
-    await load();
-  }catch(error){alert(error.message)}finally{button.disabled=false}
-}
-async function saveEmployee(){
-  const codeInput=element('employee_code'),nameInput=element('employee_name'),passwordInput=element('employee_password');
-  const codeValue=codeInput.value.trim(),nameValue=nameInput.value.trim(),password=passwordInput.value;
-  if(!codeValue||!nameValue){alert('請輸入員工編號與姓名');return}
-  if(!password){alert('請輸入管理頁密碼');passwordInput.focus();return}
-  try{
-    const body=new URLSearchParams({slot:'0',code:codeValue,name:nameValue,active:'1',password});
-    await json('/attendance/api/employee',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body});
-    codeInput.value='';nameInput.value='';passwordInput.value='';await load();
-  }catch(error){passwordInput.value='';alert(error.message);passwordInput.focus()}
-}
-async function enroll(slot){try{await json('/attendance/api/enroll?slot='+slot);await load()}catch(error){alert(error.message)}}
-async function removeEmployee(slot){
-  const passwordInput=element('employee_password'),password=passwordInput.value;
-  if(!password){alert('請先在員工管理區輸入管理頁密碼');passwordInput.focus();return}
-  if(!confirm('確定刪除這位員工？原卡片將立即失效。'))return;
-  try{
-    const body=new URLSearchParams({slot:String(slot),password});
-    await json('/attendance/api/delete',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body});
-    passwordInput.value='';await load();
-  }catch(error){passwordInput.value='';alert(error.message);passwordInput.focus()}
-}
-async function saveDailyNote(){
-  const date=element('note_date').value,slot=element('note_employee').value,note=element('note_text').value.trim();
-  if(!date||!slot){alert('請選擇日期與員工');return}if(!note){alert('請輸入備註內容');return}if([...note].length>15){alert('備註最多 15 個字');return}
-  const button=element('save_note_button');button.disabled=true;
-  try{const body=new URLSearchParams({date,slot,note});await json('/attendance/api/note',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body});element('note_text').value='';await load()}catch(error){alert(error.message)}finally{button.disabled=false}
-}
-function editDailyNote(slot,date,note){element('note_date').value=date;element('note_employee').value=String(slot);element('note_text').value=decodeURIComponent(note);element('note_text').focus();scrollTo({top:element('note_date').getBoundingClientRect().top+scrollY-100,behavior:'smooth'})}
-async function deleteDailyNote(slot,date){if(!confirm('確定刪除這筆每日備註？'))return;try{const body=new URLSearchParams({date,slot,note:''});await json('/attendance/api/note',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body});await load()}catch(error){alert(error.message)}}
-async function setManualTime(){
-  const timeInput=element('manual_time'),passwordInput=element('time_password'),value=timeInput.value,password=passwordInput.value;
-  if(!value){alert('請選擇要設定的日期與時間');return}
-  if(!password){alert('請輸入管理頁密碼');return}
-  const timestamp=Math.floor(new Date(value).getTime()/1000);
-  if(!Number.isFinite(timestamp)){alert('日期時間格式不正確');return}
-  const button=element('set_manual_time_button');button.disabled=true;
-  try{
-    const body=new URLSearchParams({timestamp:String(timestamp),password});
-    await json('/attendance/api/manual-time',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body});
-    passwordInput.value='';alert('手動時間已設定並保存到備用時鐘；本次重新開機前會以手動時間為準。');await load();
-  }catch(error){passwordInput.value='';alert(error.message)}finally{button.disabled=false}
-}
-async function restoreAutomaticTime(){
-  const passwordInput=element('time_password'),password=passwordInput.value;
-  if(!password){alert('請輸入管理頁密碼');return}
-  if(!confirm('確定恢復網路自動校時？'))return;
-  const button=element('restore_auto_time_button');button.disabled=true;
-  try{
-    const body=new URLSearchParams({password});
-    await json('/attendance/api/automatic-time',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body});
-    passwordInput.value='';alert('已恢復網路自動校時。');await load();
-  }catch(error){passwordInput.value='';alert(error.message)}finally{button.disabled=false}
-}
-function clearAllLogs(){
-  if(!confirm('警告：這會永久刪除所有刷卡紀錄，而且無法復原。確定要繼續嗎？'))return;
-  const input=element('clear_logs_password');input.value='';element('clear_logs_dialog').showModal();setTimeout(()=>input.focus(),0);
-}
-function closeClearLogsDialog(){element('clear_logs_password').value='';element('clear_logs_dialog').close()}
-async function confirmClearLogs(){
-  const input=element('clear_logs_password'),password=input.value;
-  if(!password){alert('未輸入密碼，刷卡紀錄未刪除。');return}
-  const button=element('confirm_clear_logs_button');button.disabled=true;
-  try{
-    const body=new URLSearchParams({password});
-    await json('/attendance/api/clear-logs',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body});
-    closeClearLogsDialog();alert('所有刷卡紀錄已成功刪除。');await load();
-  }catch(error){input.value='';alert(error.message);input.focus()}finally{button.disabled=false}
-}
-async function readAllBackupLogs(progress){
-  const logs=[];let offset=0,page=0;
-  while(true){
-    progress.textContent=`正在讀取第 ${++page} 批刷卡紀錄……`;
-    const batch=await json('/attendance/api/export-page?offset='+offset);
-    logs.push(...batch.logs);
-    if(batch.done)break;
-    if(batch.next<=offset)throw Error('刷卡紀錄分頁資料異常');
-    offset=batch.next;
-  }
-  return logs;
-}
-async function exportBackup(){
-  const button=element('export_backup_button'),progress=element('backup_status');button.disabled=true;
-  try{
-    progress.textContent='正在讀取員工與每日備註……';
-    const employees=await json('/attendance/api/employees'),notes=await readAllNotes(true,progress);
-    const logs=await readAllBackupLogs(progress);logs.sort((a,b)=>Number(a.timestamp)-Number(b.timestamp));
-    const backup={format:'nfc-attendance-clock-backup',version:1,exported_at:new Date().toISOString(),employees:employees.map(e=>({slot:Number(e.slot),code:String(e.id??''),name:String(e.name??''),uid:String(e.uid??'')})),notes:notes.map(n=>({date:String(n.date??''),slot:Number(n.slot),note:String(n.note??'')})),logs:logs.map(l=>({timestamp:Number(l.timestamp),employee_id:Number(l.employee_id),action:Number(l.action_code),uid_hash:Number(l.uid_hash)}))};
-    const blob=new Blob([JSON.stringify(backup)],{type:'application/json;charset=utf-8'}),url=URL.createObjectURL(blob),now=new Date(),stamp=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`,link=document.createElement('a');
-    link.href=url;link.download=`nfc-attendance-backup-${stamp}.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
-    progress.textContent=`備份完成：${backup.employees.length} 位員工、${backup.notes.length} 筆備註、${backup.logs.length} 筆刷卡紀錄。請妥善保存 JSON 檔。`;
-  }catch(error){progress.textContent='備份失敗：'+error.message;alert(error.message)}finally{button.disabled=false}
-}
-const postForm=(url,values)=>json(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body:new URLSearchParams(values)});
-async function importBackup(){
-  const fileInput=element('backup_file'),passwordInput=element('backup_password'),button=element('import_backup_button'),progress=element('backup_status'),file=fileInput.files[0],password=passwordInput.value;
-  if(!file){alert('請先選擇先前匯出的 JSON 備份檔');fileInput.focus();return}
-  if(file.size>10*1024*1024){alert('備份檔超過 10 MB，請確認是否選錯檔案');return}
-  if(!password){alert('請輸入目前管理密碼');passwordInput.focus();return}
-  let backup;
-  try{backup=JSON.parse(await file.text())}catch(error){alert('備份檔不是有效的 JSON 格式');return}
-  if(!backup||backup.format!=='nfc-attendance-clock-backup'||backup.version!==1||!Array.isArray(backup.employees)||!Array.isArray(backup.notes)||!Array.isArray(backup.logs)){alert('備份檔格式或版本不相容');return}
-  const encoder=new TextEncoder(),employeeSlots=new Set(),employeeCodes=new Set(),cardUids=new Set(),noteKeys=new Set();let contentValid=true;
-  for(const employee of backup.employees){
-    const slot=Number(employee?.slot),code=String(employee?.code??'').trim(),name=String(employee?.name??''),uid=String(employee?.uid??''),codeKey=code.toUpperCase();
-    if(!Number.isInteger(slot)||slot<1||slot>100||!code||encoder.encode(code).length>16||!name||encoder.encode(name).length>40||encoder.encode(uid).length>24||employeeSlots.has(slot)||employeeCodes.has(codeKey)||(uid&&cardUids.has(uid))){contentValid=false;break}
-    employeeSlots.add(slot);employeeCodes.add(codeKey);if(uid)cardUids.add(uid);
-  }
-  for(const note of backup.notes){
-    const slot=Number(note?.slot),date=String(note?.date??''),text=String(note?.note??''),key=slot+'|'+date,parsed=new Date(date+'T12:00:00');
-    if(!Number.isInteger(slot)||slot<1||slot>100||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)||Number.isNaN(parsed.getTime())||parsed.toISOString().slice(0,10)!==date||!text||[...text].length>15||encoder.encode(text).length>48||noteKeys.has(key)){contentValid=false;break}
-    noteKeys.add(key);
-  }
-  for(const log of backup.logs){
-    const timestamp=Number(log?.timestamp),employeeId=Number(log?.employee_id),action=Number(log?.action),uidHash=Number(log?.uid_hash);
-    if(!Number.isInteger(timestamp)||timestamp<1577836800||timestamp>4102444799||!Number.isInteger(employeeId)||employeeId<1||employeeId>100||!Number.isInteger(action)||action<0||action>3||!Number.isInteger(uidHash)||uidHash<0||uidHash>4294967295){contentValid=false;break}
-  }
-  if(!contentValid){alert('備份內容損壞或含有重複工號、卡號、槽位或備註，尚未變更裝置資料');return}
-  let status;
-  try{status=await json('/attendance/api/status')}catch(error){alert('無法讀取裝置容量：'+error.message);return}
-  if(backup.employees.length>100||backup.notes.length>Number(status.note_capacity||500)||backup.logs.length>Number(status.log_capacity||0)){alert('備份內容超過這台打卡鐘的儲存容量');return}
-  if(!confirm(`確定匯入 ${backup.employees.length} 位員工、${backup.notes.length} 筆備註及 ${backup.logs.length} 筆刷卡紀錄？\n\n裝置內現有資料會先被永久清除。`))return;
-  button.disabled=true;element('export_backup_button').disabled=true;let token=0;
-  try{
-    progress.textContent='正在核實密碼並清除現有資料……';
-    const begin=await postForm('/attendance/api/import-begin',{password});token=Number(begin.token);passwordInput.value='';
-    for(let index=0;index<backup.employees.length;index++){
-      const employee=backup.employees[index];progress.textContent=`正在還原員工 ${index+1}/${backup.employees.length}……`;
-      await postForm('/attendance/api/import-employee',{token:String(token),slot:String(employee.slot),code:String(employee.code??''),name:String(employee.name??''),uid:String(employee.uid??'')});
-    }
-    for(let index=0;index<backup.notes.length;index++){
-      const note=backup.notes[index];progress.textContent=`正在還原備註 ${index+1}/${backup.notes.length}……`;
-      await postForm('/attendance/api/import-note',{token:String(token),date:String(note.date??''),slot:String(note.slot),note:String(note.note??'')});
-    }
-    const logs=[...backup.logs].sort((a,b)=>Number(a.timestamp)-Number(b.timestamp)),batchSize=50;
-    for(let offset=0;offset<logs.length;offset+=batchSize){
-      const batch=logs.slice(offset,offset+batchSize),records=batch.map(log=>`${Number(log.timestamp)},${Number(log.employee_id)},${Number(log.action)},${Number(log.uid_hash)}`).join(';');
-      progress.textContent=`正在還原刷卡紀錄 ${Math.min(offset+batch.length,logs.length)}/${logs.length}……`;
-      await postForm('/attendance/api/import-logs',{token:String(token),records});
-    }
-    progress.textContent='正在提交員工與備註資料……';
-    const result=await postForm('/attendance/api/import-finish',{token:String(token)});token=0;
-    fileInput.value='';passwordInput.value='';progress.textContent=`還原完成：${result.employees} 位員工、${result.notes} 筆備註、${result.logs} 筆刷卡紀錄。`;alert('資料備份已成功還原。');await load();
-  }catch(error){
-    if(token){try{await postForm('/attendance/api/import-abort',{token:String(token)})}catch(ignore){}}
-    passwordInput.value='';progress.textContent='還原失敗：'+error.message+'。請保留備份檔並重新匯入。';alert('還原失敗：'+error.message);
-  }finally{button.disabled=false;element('export_backup_button').disabled=false}
-}
-async function changeAdminPassword(){
-  const currentInput=element('current_admin_password'),newInput=element('new_admin_password'),confirmInput=element('confirm_admin_password');
-  const current_password=currentInput.value,new_password=newInput.value,confirm_password=confirmInput.value;
-  if(!current_password){alert('請輸入目前管理密碼');currentInput.focus();return}
-  if(new_password.length<8||new_password.length>64||!/^[!-~]+$/.test(new_password)){alert('新密碼必須為 8～64 個半形英文字母、數字或符號，且不可包含空白');newInput.focus();return}
-  if(new_password!==confirm_password){alert('兩次輸入的新密碼不一致');confirmInput.focus();return}
-  if(!confirm('確定同步修改管理頁登入密碼及所有敏感操作的核實密碼？'))return;
-  const button=element('change_admin_password_button');button.disabled=true;
-  try{
-    const body=new URLSearchParams({current_password,new_password,confirm_password});
-    await json('/attendance/api/admin-password',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body});
-    currentInput.value='';newInput.value='';confirmInput.value='';
-    alert('管理員密碼已同步修改並保存。接下來請使用帳號 admin 與新密碼重新登入。');
-    location.replace('/attendance/');
-  }catch(error){currentInput.value='';newInput.value='';confirmInput.value='';alert(error.message);currentInput.focus();button.disabled=false}
-}
-showTab(location.hash.slice(1)||'dashboard');setInterval(load,5000);
-</script></html>
-)HTML";
   auto *response = r->beginResponse(
       200,
       "text/html; charset=utf-8",
-      reinterpret_cast<const uint8_t *>(PAGE),
-      sizeof(PAGE) - 1);
-  response->addHeader("Cache-Control", "no-store");
+      page_,
+      page_size_);
+  // page.html is compressed at build time; every current browser accepts gzip.
+  response->addHeader("Content-Encoding", "gzip");
+  response->addHeader("ETag", page_etag_);
+  response->addHeader("Cache-Control", "private, no-cache");
   r->send(response);
 }
 }  // namespace esphome::attendance_web

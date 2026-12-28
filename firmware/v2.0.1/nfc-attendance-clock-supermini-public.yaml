@@ -48,6 +48,11 @@ ota:
   - platform: esphome
 wifi:
   id: wifi_component
+  # 關閉 Wi-Fi 省電，降低管理網頁與後端連線的延遲。
+  power_save_mode: none
+  # 部分 SuperMini 的天線匹配不佳，全功率發射反而嚴重掉包，因此降到 8.5 dB（允許的最小值）。
+  # 掉包沒有改善或距離 AP 較遠時，可改成 11dB、15dB 比較，或刪除此行恢復預設。
+  output_power: 8.5dB
   # No router credentials are embedded. Configure Wi-Fi through the captive portal.
   reboot_timeout: 0s
   # Fallback hotspot follows device_name so several clocks on one site stay distinct.

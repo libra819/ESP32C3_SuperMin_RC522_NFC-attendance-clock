@@ -132,13 +132,17 @@ void AttendanceWeb::setup_backend_() {
 // Records made before the backend was first enabled are not uploaded.
 void AttendanceWeb::start_backend_sync_() {
   backend_verified_ = false;
-  if (!backend_config_copy_().usable())
+  if (!backend_config_copy_().usable()) {
+    LockGuard guard(backend_mutex_);
+    sync_state_ = SYNC_IDLE;
+    employees_message_ = "尚未取得";
     return;
+  }
   if (!backend_sync_ready_)
     skip_backend_records_();
   backend_retry_count_ = 0;
   backend_next_attempt_ = millis();
-  employees_requested_ = true;
+  request_employee_sync_();
   backend_test_requested_ = true;
 }
 
@@ -193,27 +197,37 @@ std::string AttendanceWeb::backend_status_text() {
   return connected ? backend_message_ : "等待網路連線";
 }
 
-std::string AttendanceWeb::backend_status_json_() {
+std::string AttendanceWeb::backend_status_json_(bool brief) {
   const BackendConfig config = backend_config_copy_();
   const std::string state = backend_status_text();
   bool ok;
-  std::string untrusted, employees;
+  std::string untrusted, employees, sync;
   {
     LockGuard guard(backend_mutex_);
     employees = employees_message_;
+    static const char *const SYNC_STATES[] = {"idle", "running", "done", "failed"};
+    sync = std::string("{\"state\":\"") + SYNC_STATES[sync_state_] + "\",\"request\":" + std::to_string(sync_request_) +
+           ",\"received\":" + std::to_string(sync_received_) + ",\"total\":" + std::to_string(sync_total_) +
+           ",\"finished_at\":\"" + sync_finished_at_ + "\"}";
     ok = backend_ok_;
     untrusted = untrusted_certificate_;
   }
   ok = ok && config.usable() && network_is_connected();
-  // The API key itself is never sent back to the browser.
-  return std::string("{\"enabled\":") + (config.enabled ? "true" : "false") + ",\"ok\":" + (ok ? "true" : "false") +
-         ",\"state\":" + backend_json_quote(state) + ",\"scheme\":\"" + (config.https ? "https" : "http") +
-         "\",\"host\":" + backend_json_quote(config.host) + ",\"port\":" + std::to_string(config.port) +
-         ",\"path\":" + backend_json_quote(config.path.empty() ? "/" : config.path) +
-         ",\"api_key_set\":" + (config.api_key.empty() ? "false" : "true") +
-         ",\"fingerprint\":\"" + config.fingerprint + "\",\"untrusted_certificate\":\"" + untrusted +
-         "\",\"employees\":" + backend_json_quote(employees) + ",\"pending\":" + std::to_string(backend_pending_count_()) +
-         ",\"rejected\":" + std::to_string(backend_rejected_) + "}";
+  std::string json = std::string("{\"enabled\":") + (config.enabled ? "true" : "false") +
+                     ",\"ok\":" + (ok ? "true" : "false") + ",\"state\":" + backend_json_quote(state) +
+                     ",\"untrusted_certificate\":\"" + untrusted + "\",\"employees\":" + backend_json_quote(employees) +
+                     ",\"employee_sync\":" + sync +
+                     ",\"pending\":" + std::to_string(backend_pending_count_()) +
+                     ",\"rejected\":" + std::to_string(backend_rejected_);
+  if (!brief) {
+    // The API key itself is never sent back to the browser.
+    json += std::string(",\"scheme\":\"") + (config.https ? "https" : "http") +
+            "\",\"host\":" + backend_json_quote(config.host) + ",\"port\":" + std::to_string(config.port) +
+            ",\"path\":" + backend_json_quote(config.path.empty() ? "/" : config.path) +
+            ",\"api_key_set\":" + (config.api_key.empty() ? "false" : "true") +
+            ",\"fingerprint\":\"" + config.fingerprint + "\"";
+  }
+  return json + "}";
 }
 
 void AttendanceWeb::set_backend_(AsyncWebServerRequest *request) {
@@ -274,6 +288,7 @@ void AttendanceWeb::set_backend_(AsyncWebServerRequest *request) {
     untrusted_certificate_.clear();
     backend_message_ = "正在測試連線…";
   }
+  settings_version_++;
   start_backend_sync_();
   ESP_LOGI(TAG, "Backend settings saved: %s, %s", config.enabled ? "enabled" : "disabled", config.base_url().c_str());
   send_json_(request, 200, "{\"ok\":true}");
@@ -291,6 +306,11 @@ void AttendanceWeb::request_backend_job_(AsyncWebServerRequest *request, std::at
     return;
   }
   set_backend_message_(false, "處理中…");
+  if (flag == &employees_requested_) {
+    // The answer only means "started"; the status API reports when this request is done.
+    send_json_(request, 200, "{\"ok\":true,\"request\":" + std::to_string(request_employee_sync_()) + "}");
+    return;
+  }
   *flag = true;
   send_json_(request, 200, "{\"ok\":true}");
 }
@@ -410,12 +430,35 @@ int AttendanceWeb::cache_employee_(const std::string &code, const std::string &n
 
 // ---- Employee download (main loop) ----
 
-void AttendanceWeb::restart_employee_sync_(uint32_t delay, const std::string &message) {
+uint32_t AttendanceWeb::request_employee_sync_() {
+  LockGuard guard(backend_mutex_);
+  sync_state_ = SYNC_RUNNING;
+  sync_received_ = sync_total_ = 0;
+  employees_message_ = "正在取得員工資料";
+  employees_requested_ = true;
+  return ++sync_request_;
+}
+
+// Replaces "processing" once the employee download has an answer. A message that
+// already reports a working connection is kept.
+void AttendanceWeb::clear_backend_processing_(bool ok, const std::string &message) {
+  LockGuard guard(backend_mutex_);
+  if (backend_ok_ || register_all_requested_)
+    return;
+  backend_ok_ = ok;
+  backend_message_ = message;
+}
+
+void AttendanceWeb::restart_employee_sync_(uint32_t delay, const std::string &message, bool failed) {
   staged_employees_.reset();
   employees_next_attempt_ = millis() + delay;
   ESP_LOGW(TAG, "%s; next attempt in %u s", message.c_str(), (unsigned) (delay / 1000U));
   LockGuard guard(backend_mutex_);
-  employees_message_ = message;
+  if (employees_requested_)  // A newer request has not started yet.
+    return;
+  sync_state_ = failed ? SYNC_FAILED : SYNC_RUNNING;
+  sync_received_ = sync_total_ = 0;
+  employees_message_ = failed ? message + "；稍後自動重試" : message;
 }
 
 // The server decides names, cards and who is active. Two things stay local: a
@@ -471,13 +514,13 @@ void AttendanceWeb::handle_employee_page_(const BackendResponse &response) {
   if (!staged_employees_)
     return;
   if (response.status == 0) {
-    restart_employee_sync_(0, "取得員工資料時連線中斷");
+    restart_employee_sync_(0, "取得員工資料時連線中斷", true);
     schedule_backend_retry_("連線失敗：主機沒有回應");
     return;
   }
   // Employees edited on the device meanwhile would be overwritten: start over.
   if (staged_generation_ != employee_generation_) {
-    restart_employee_sync_(1000, "本機員工資料有變更，重新取得中");
+    restart_employee_sync_(1000, "本機員工資料有變更，重新取得中", false);
     return;
   }
   uint32_t total = 0, count = 0;
@@ -501,18 +544,30 @@ void AttendanceWeb::handle_employee_page_(const BackendResponse &response) {
     return true;
   });
   if (!valid) {
-    restart_employee_sync_(EMPLOYEE_RETRY_MS, response.status == 404
-                                                  ? "後端沒有員工清單功能，請更新後端程式"
-                                                  : "取得失敗：後端回應 HTTP " + std::to_string(response.status));
+    const std::string status = "後端回應 HTTP " + std::to_string(response.status);
+    restart_employee_sync_(EMPLOYEE_RETRY_MS,
+                           response.status == 404 ? "後端沒有員工清單功能，請更新後端程式" : "取得失敗：" + status, true);
+    // Older servers lack the employee list but still accept punches.
+    if (response.status == 200 || response.status == 404)
+      clear_backend_processing_(true, "連線正常");
+    else
+      clear_backend_processing_(false, "連線失敗：" + status);
     return;
   }
   // Someone was added or removed between pages, so a page may have been missed.
   if ((staged_offset_ > 0 && total != staged_total_) || (count == 0 && staged_offset_ < total)) {
-    restart_employee_sync_(5000, "後端員工資料有變更，重新取得中");
+    restart_employee_sync_(5000, "後端員工資料有變更，重新取得中", false);
     return;
   }
   staged_total_ = total;
   staged_offset_ += count;
+  {
+    LockGuard guard(backend_mutex_);
+    if (!employees_requested_) {
+      sync_received_ = staged_offset_;
+      sync_total_ = total;
+    }
+  }
   if (staged_offset_ >= total)
     commit_employees_();
 }
@@ -523,17 +578,25 @@ void AttendanceWeb::commit_employees_() {
     std::swap(*staged_employees_, employees_);
     if (!save_employees_()) {
       std::swap(*staged_employees_, employees_);
-      restart_employee_sync_(EMPLOYEE_RETRY_MS, "員工資料無法保存到 Flash");
+      restart_employee_sync_(EMPLOYEE_RETRY_MS, "員工資料無法保存到 Flash", true);
+      clear_backend_processing_(true, "連線正常");
       return;
     }
   }
   staged_employees_.reset();
   employees_due_ = false;
-  std::string message = "已從後端同步，後端共 " + std::to_string(staged_total_) + " 位";
+  ESPTime now = effective_now_();
+  const std::string finished_at = now.is_valid() ? now.strftime("%Y-%m-%d %H:%M:%S") : "";
+  std::string message = (finished_at.empty() ? "已更新完成" : "已於 " + finished_at + " 更新完成") + "，後端共 " + std::to_string(staged_total_) + " 位";
   if (staged_skipped_ > 0)
     message += "；" + std::to_string(staged_skipped_) + " 位未存入本機（上限 100 位，工號最多 16 字元）";
   ESP_LOGI(TAG, "%s", message.c_str());
+  clear_backend_processing_(true, "連線正常");
   LockGuard guard(backend_mutex_);
+  sync_finished_at_ = finished_at;
+  if (employees_requested_)  // A newer request has not started yet.
+    return;
+  sync_state_ = SYNC_DONE;
   employees_message_ = message;
 }
 
@@ -592,6 +655,9 @@ void AttendanceWeb::loop_backend_() {
       staged_without_card_.reset();
       staged_generation_ = employee_generation_;
       staged_offset_ = staged_total_ = staged_skipped_ = 0;
+      LockGuard guard(backend_mutex_);
+      sync_state_ = SYNC_RUNNING;
+      employees_message_ = "正在取得員工資料";
     }
     backend_job_ = JOB_EMPLOYEES;
     request.url = base + "/v1/employees?limit=" + std::to_string(EMPLOYEE_PAGE_SIZE) +
@@ -710,6 +776,11 @@ void AttendanceWeb::schedule_backend_retry_(const std::string &reason) {
   backend_retry_count_++;
   backend_next_attempt_ = millis() + delay;
   set_backend_message_(false, reason);
+  if (employees_due_) {
+    LockGuard guard(backend_mutex_);
+    sync_state_ = SYNC_FAILED;
+    employees_message_ = reason + "；恢復連線後自動重新取得";
+  }
   ESP_LOGW(TAG, "%s; next attempt in %u s", reason.c_str(), (unsigned) (delay / 1000U));
 }
 

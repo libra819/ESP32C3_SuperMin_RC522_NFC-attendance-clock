@@ -1,9 +1,12 @@
+import gzip
+import hashlib
+from pathlib import Path
 import re
 
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import esp32, light, time, wifi
-from esphome.const import CONF_ID
+from esphome.const import CONF_ID, CONF_RAW_DATA_ID
 
 DEPENDENCIES = ["esp32", "web_server_base", "time", "light", "wifi"]
 AUTO_LOAD = ["json"]
@@ -98,6 +101,7 @@ BACKEND_SCHEMA = cv.Schema({
 
 CONFIG_SCHEMA = cv.Schema({
     cv.GenerateID(): cv.declare_id(AttendanceWeb),
+    cv.GenerateID(CONF_RAW_DATA_ID): cv.declare_id(cg.uint8),
     cv.Required(CONF_TIME_ID): cv.use_id(time.RealTimeClock),
     cv.Required(CONF_HARDWARE_RTC_ID): cv.use_id(time.RealTimeClock),
     cv.Required(CONF_STATUS_LIGHT_ID): cv.use_id(light.LightState),
@@ -113,6 +117,12 @@ CONFIG_SCHEMA = cv.Schema({
 async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
+    # mtime=0 keeps the output identical between builds of an unchanged page.
+    html = (Path(__file__).parent / "page.html").read_bytes().replace(b"\r\n", b"\n")
+    page = gzip.compress(html, 9, mtime=0)
+    # The ETag follows the content, so browsers fetch the page again only when it changed.
+    etag = f'"{hashlib.sha256(html).hexdigest()[:16]}"'
+    cg.add(var.set_page(cg.progmem_array(config[CONF_RAW_DATA_ID], list(page)), len(page), etag))
     rtc = await cg.get_variable(config[CONF_TIME_ID])
     cg.add(var.set_time(rtc))
     hardware_rtc = await cg.get_variable(config[CONF_HARDWARE_RTC_ID])

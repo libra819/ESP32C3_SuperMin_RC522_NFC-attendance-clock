@@ -40,6 +40,7 @@ static constexpr uint32_t LEGACY_EMPLOYEE_STORAGE_OFFSET =
 static constexpr uint32_t LEGACY_NOTE_PARTITION_OFFSET = 0x90000;
 static constexpr uint32_t LEGACY_NOTE_SLOT_SIZE = 0x4000;
 static constexpr uint8_t LOG_HIGH_WATER_PERCENT = 99;
+static constexpr size_t MAX_RECENT_LOGS = 100;
 static constexpr uint32_t ADMIN_PASSWORD_MAGIC = 0x41505744;
 static constexpr uint16_t ADMIN_PASSWORD_STORE_VERSION = 1;
 static constexpr size_t MAX_ADMIN_PASSWORD_BYTES = 64;
@@ -134,6 +135,11 @@ class AttendanceWeb : public Component, public AsyncWebHandler {
   void set_hardware_rtc(ds1307::DS1307Component *rtc) { hardware_rtc_ = rtc; }
   void set_status_light(light::LightState *status_light) { status_light_ = status_light; }
   void set_wifi(wifi::WiFiComponent *wifi) { wifi_ = wifi; }
+  void set_page(const uint8_t *data, size_t size, const char *etag) {
+    page_ = data;
+    page_size_ = size;
+    page_etag_ = etag;
+  }
   void set_admin_password(const std::string &password) {
     configured_admin_password_ = password;
     admin_password_ = password;
@@ -182,7 +188,7 @@ class AttendanceWeb : public Component, public AsyncWebHandler {
   void set_backend_message_(bool ok, const std::string &message);
   uint32_t backend_pending_count_() const;
   bool reject_while_pending_(AsyncWebServerRequest *request);
-  std::string backend_status_json_();
+  std::string backend_status_json_(bool brief);
   void set_backend_(AsyncWebServerRequest *request);
   void request_backend_job_(AsyncWebServerRequest *request, std::atomic<bool> *flag);
   void finish_card_(uint8_t feedback, const std::string &uid, const std::string &name, const std::string &result);
@@ -192,7 +198,9 @@ class AttendanceWeb : public Component, public AsyncWebHandler {
   int cache_employee_(const std::string &code, const std::string &name, const std::string &uid);
   void stage_employee_(const std::string &code, const std::string &name, const std::string &card, bool active);
   void handle_employee_page_(const BackendResponse &response); void commit_employees_();
-  void restart_employee_sync_(uint32_t delay, const std::string &message);
+  void restart_employee_sync_(uint32_t delay, const std::string &message, bool failed);
+  uint32_t request_employee_sync_();
+  void clear_backend_processing_(bool ok, const std::string &message);
   bool next_pending_record_(LogRecord *record);
   bool next_card_to_register_(); void register_card_(int slot); void finish_registration_(bool reachable);
   void schedule_backend_retry_(const std::string &reason);
@@ -217,7 +225,7 @@ class AttendanceWeb : public Component, public AsyncWebHandler {
   void remember_card_result_(const std::string &uid, const std::string &employee, const std::string &result);
   void send_json_(AsyncWebServerRequest *, int, const std::string &);
   void serve_page_(AsyncWebServerRequest *); void serve_status_(AsyncWebServerRequest *);
-  void serve_employees_(AsyncWebServerRequest *); void serve_logs_(AsyncWebServerRequest *, bool);
+  void serve_employees_(AsyncWebServerRequest *); void serve_logs_(AsyncWebServerRequest *); void serve_logs_csv_(AsyncWebServerRequest *);
   void serve_notes_(AsyncWebServerRequest *); void mutate_note_(AsyncWebServerRequest *);
   void serve_export_launcher_(AsyncWebServerRequest *); void serve_export_data_(AsyncWebServerRequest *);
   void mutate_employee_(AsyncWebServerRequest *); void delete_employee_(AsyncWebServerRequest *);
@@ -237,6 +245,14 @@ class AttendanceWeb : public Component, public AsyncWebHandler {
   time::RealTimeClock *rtc_{nullptr}; ds1307::DS1307Component *hardware_rtc_{nullptr};
   light::LightState *status_light_{nullptr};
   wifi::WiFiComponent *wifi_{nullptr};
+  const uint8_t *page_{nullptr};  // gzip-compressed page.html
+  size_t page_size_{0};
+  const char *page_etag_{""};
+  // Reported by the status API so that the page only reloads data that changed.
+  // The epoch also covers restarts and data that reverts without a new generation.
+  uint32_t data_epoch_{0};
+  std::atomic<uint32_t> log_version_{0};
+  uint32_t settings_version_{0};
   const esp_partition_t *partition_{nullptr};
   const esp_partition_t *notes_partition_{nullptr};
   std::array<Employee, MAX_EMPLOYEES> employees_{};
@@ -323,6 +339,14 @@ class AttendanceWeb : public Component, public AsyncWebHandler {
   uint32_t staged_offset_{0};
   uint32_t staged_total_{0};
   uint32_t staged_skipped_{0};
+  // Progress shown to the user, guarded by backend_mutex_. The state always
+  // belongs to the newest request, so a caller can tell its own from an older one.
+  enum EmployeeSyncState : uint8_t { SYNC_IDLE, SYNC_RUNNING, SYNC_DONE, SYNC_FAILED };
+  EmployeeSyncState sync_state_{SYNC_IDLE};
+  uint32_t sync_request_{0};
+  uint32_t sync_received_{0};
+  uint32_t sync_total_{0};
+  std::string sync_finished_at_;  // Last success; empty when the clock was not set.
   std::string employees_message_{"尚未取得"};
   uint32_t backend_retry_count_{0};
   uint32_t backend_next_attempt_{0};
